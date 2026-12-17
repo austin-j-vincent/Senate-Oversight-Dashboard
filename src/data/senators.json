@@ -13,6 +13,20 @@
     "class": 1,
     "nextElection": 2030
   },
+  "B000944": {
+    "bioguide": "B000944",
+    "first": "Sherrod",
+    "last": "Brown",
+    "party": "D",
+    "state": "OH",
+    "phone": "202-224-3353",
+    "address": "B40C Dirksen Senate Office Building, Washington DC 20510",
+    "imageUrl": "https://www.congress.gov/img/member/3b22e5443f6ef7a097b9a665568e0cf9_200.jpg",
+    "website": "https://www.brown.senate.gov/",
+    "leadership": null,
+    "class": 3,
+    "nextElection": 2028
+  },
   "B001230": {
     "bioguide": "B001230",
     "first": "Tammy",
@@ -600,20 +614,6 @@
     "leadership": null,
     "class": 1,
     "nextElection": 2030
-  },
-  "H001104": {
-    "bioguide": "H001104",
-    "first": "Jon",
-    "last": "Husted",
-    "party": "R",
-    "state": "OH",
-    "phone": "202-224-3353",
-    "address": "304 Russell Senate Office Building, Washington DC 20510",
-    "imageUrl": "https://www.congress.gov/img/member/67f0316b1b05a5a598f7fdf3_200.jpg",
-    "website": "https://www.husted.senate.gov/",
-    "leadership": null,
-    "class": 3,
-    "nextElection": 2026
   },
   "J000293": {
     "bioguide": "J000293",
