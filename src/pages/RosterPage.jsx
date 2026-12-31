@@ -1,96 +1,107 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useCallback, memo } from "react";
 import senators from "../data/senators.json";
-import meta from "../data/meta.json";
 import SenatorModal from "../components/SenatorModal";
 import FilterControls from "../components/FilterControls";
 import PartyLegend from "../components/PartyLegend";
+import PartyTag from "../components/PartyTag";
+import PageFooter from "../components/PageFooter";
 import { RosterIcon } from "../components/icons";
-import { getSenatorInfo, partyColor, partyLabel } from "../lib/senators";
-import { formatDate } from "../lib/format";
+import { getSenatorInfo } from "../lib/senators";
+import { fold } from "../lib/search";
+import { PAGE_MAIN, EMPTY_STATE, SERIF_BODY } from "../lib/styles";
 
-// All senators sorted A→Z by last name (first name breaks ties). Static.
-const ROSTER = Object.values(senators).sort(
-  (a, b) => a.last.localeCompare(b.last) || a.first.localeCompare(b.first)
-);
+// All senators sorted A→Z by last name (first name breaks ties), with their searchable
+// text folded once at import. The data is fixed at build time, so none of this can change
+// at runtime — folding per keystroke was pure repeated work.
+const ROSTER = Object.values(senators)
+  .sort((a, b) => a.last.localeCompare(b.last) || a.first.localeCompare(b.first))
+  .map((s) => ({ s, name: fold(`${s.first} ${s.last}`), state: fold(s.state) }));
 
-function RosterRow({ info, onOpen }) {
+const ROW = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "10px",
+  padding: "10px 16px",
+  borderBottom: "1px solid var(--overlay-light)",
+};
+
+const NAME = {
+  color: "var(--parchment)",
+  fontFamily: SERIF_BODY,
+  fontWeight: "600",
+  fontSize: "14px",
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+};
+
+const OPEN_BUTTON = {
+  color: "var(--gold)",
+  background: "var(--overlay-light)",
+  border: "1px solid var(--border-gold)",
+  borderRadius: "8px",
+  padding: "4px 8px",
+  display: "inline-flex",
+  alignItems: "center",
+  cursor: "pointer",
+  flexShrink: 0,
+};
+
+// Memoized: senator records never change, so a row only re-renders if its own props do.
+// This only works because `onOpen` is a stable callback and the row derives the bioguide
+// itself — a per-row arrow function in the parent would be a fresh object every render and
+// defeat the comparison entirely.
+const RosterRow = memo(function RosterRow({ info, onOpen }) {
   const { first, last, party, state } = info;
   return (
-    <div style={{
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "space-between",
-      gap: "10px",
-      padding: "10px 16px",
-      borderBottom: "1px solid var(--overlay-light)",
-    }}>
+    <div style={ROW}>
       <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
-        <span style={{
-          display: "inline-block",
-          padding: "2px 7px",
-          borderRadius: "3px",
-          fontSize: "11px",
-          fontWeight: "700",
-          letterSpacing: "0.04em",
-          background: partyColor(party),
-          color: "var(--cream)",
-          whiteSpace: "nowrap",
-          flexShrink: 0,
-        }}>{partyLabel(party, state)}</span>
-        <span style={{
-          color: "var(--parchment)",
-          fontFamily: "'Libre Baskerville', Georgia, serif",
-          fontWeight: "600",
-          fontSize: "14px",
-          whiteSpace: "nowrap",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-        }}>{first} {last}</span>
+        <PartyTag party={party} state={state} style={{ flexShrink: 0 }} />
+        <span style={NAME}>{first} {last}</span>
       </div>
       <button
-        onClick={onOpen}
+        onClick={() => onOpen(info.bioguide)}
         aria-label={`Open ${first} ${last} dashboard`}
         title="Open dashboard"
-        style={{
-          color: "var(--gold)",
-          background: "var(--overlay-light)",
-          border: "1px solid var(--border-gold)",
-          borderRadius: "8px",
-          padding: "4px 8px",
-          display: "inline-flex",
-          alignItems: "center",
-          cursor: "pointer",
-          flexShrink: 0,
-        }}
+        style={OPEN_BUTTON}
       >
         <RosterIcon size={24} />
       </button>
     </div>
   );
-}
+});
 
-export default function RosterPage({ detail, navigate }) {
+export default memo(function RosterPage({ detail, navigate }) {
   const [search, setSearch] = useState("");
   const [filterParty, setFilterParty] = useState("all");
   const [filterState, setFilterState] = useState("");
 
   const filtered = useMemo(() => {
-    const q = search.toLowerCase();
-    const st = filterState.toLowerCase();
-    return ROSTER.filter((s) => {
-      const fullName = `${s.first} ${s.last}`.toLowerCase();
-      const matchSearch = !q || fullName.includes(q) || s.state.toLowerCase().includes(q);
-      const matchParty = filterParty === "all" || s.party === filterParty;
-      const matchState = !st || s.state.toLowerCase() === st;
-      return matchSearch && matchParty && matchState;
-    });
+    const q = fold(search);
+    const st = fold(filterState);
+    const out = [];
+    for (const entry of ROSTER) {
+      const { s } = entry;
+      if (q && !entry.name.includes(q) && !entry.state.includes(q)) continue;
+      if (filterParty !== "all" && s.party !== filterParty) continue;
+      if (st && entry.state !== st) continue;
+      out.push(s);
+    }
+    return out;
   }, [search, filterParty, filterState]);
+
+  // Stable across renders so RosterRow's memo holds; the row passes its own bioguide back.
+  const openSenatorCard = useCallback(
+    (bioguide) => navigate("senate", "roster", { detail: bioguide }),
+    [navigate]
+  );
 
   const openSenator = detail && getSenatorInfo(detail) ? detail : null;
 
   return (
     <>
-      <main style={{ maxWidth: "var(--container)", margin: "0 auto", padding: "14px 16px 40px" }}>
+      <main style={PAGE_MAIN}>
 
         <FilterControls
           search={search} setSearch={setSearch}
@@ -100,7 +111,7 @@ export default function RosterPage({ detail, navigate }) {
         <PartyLegend hint="Tap the ID card to open a senator" />
 
         {filtered.length === 0 ? (
-          <div style={{ textAlign: "center", padding: "60px 0", color: "var(--text-faint)" }}>
+          <div style={EMPTY_STATE}>
             No senators match your filters.
           </div>
         ) : (
@@ -111,30 +122,15 @@ export default function RosterPage({ detail, navigate }) {
             background: "var(--surface-rows)",
           }}>
             {filtered.map((s) => (
-              <RosterRow
-                key={s.bioguide}
-                info={s}
-                onOpen={() => navigate("senate", "roster", { detail: s.bioguide })}
-              />
+              <RosterRow key={s.bioguide} info={s} onOpen={openSenatorCard} />
             ))}
           </div>
         )}
       </main>
 
-      <footer style={{
-        borderTop: "1px solid var(--border-gold-faint)",
-        padding: "20px 32px",
-        textAlign: "center",
-        color: "var(--text-faint)",
-        fontSize: "11px",
-        letterSpacing: "0.05em",
-      }}>
-        SOURCE: Congress.gov API · congress-legislators · Roster subject to change
-        <br />
-        Last Updated: {formatDate(meta.lastUpdated)} · US Capitol Switchboard: 202-224-3121
-      </footer>
+      <PageFooter source="SOURCE: Congress.gov API · congress-legislators · Roster subject to change" />
 
       {openSenator && <SenatorModal bioguide={openSenator} navigate={navigate} />}
     </>
   );
-}
+});
