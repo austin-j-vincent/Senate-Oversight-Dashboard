@@ -6,16 +6,14 @@ import PartyLegend from "../components/PartyLegend";
 import PartyTag from "../components/PartyTag";
 import PageFooter from "../components/PageFooter";
 import { RosterIcon } from "../components/icons";
-import { getSenatorInfo } from "../lib/senators";
+import { getSenatorInfo, SEARCH_INDEX } from "../lib/senators";
 import { fold } from "../lib/search";
 import { PAGE_MAIN, EMPTY_STATE, SERIF_BODY } from "../lib/styles";
 
-// All senators sorted A→Z by last name (first name breaks ties), with their searchable
-// text folded once at import. The data is fixed at build time, so none of this can change
-// at runtime — folding per keystroke was pure repeated work.
+// All senators sorted A→Z by last name (first name breaks ties). Searchable text comes
+// from the shared SEARCH_INDEX, folded once at import.
 const ROSTER = Object.values(senators)
-  .sort((a, b) => a.last.localeCompare(b.last) || a.first.localeCompare(b.first))
-  .map((s) => ({ s, name: fold(`${s.first} ${s.last}`), state: fold(s.state) }));
+  .sort((a, b) => a.last.localeCompare(b.last) || a.first.localeCompare(b.first));
 
 const ROW = {
   display: "flex",
@@ -72,7 +70,7 @@ const RosterRow = memo(function RosterRow({ info, onOpen }) {
   );
 });
 
-export default memo(function RosterPage({ detail, navigate }) {
+export default memo(function RosterPage({ detail, active, navigate }) {
   const [search, setSearch] = useState("");
   const [filterParty, setFilterParty] = useState("all");
   const [filterState, setFilterState] = useState("");
@@ -81,11 +79,11 @@ export default memo(function RosterPage({ detail, navigate }) {
     const q = fold(search);
     const st = fold(filterState);
     const out = [];
-    for (const entry of ROSTER) {
-      const { s } = entry;
-      if (q && !entry.name.includes(q) && !entry.state.includes(q)) continue;
+    for (const s of ROSTER) {
+      const idx = SEARCH_INDEX[s.bioguide];
+      if (q && !idx.name.includes(q) && !idx.state.includes(q)) continue;
       if (filterParty !== "all" && s.party !== filterParty) continue;
-      if (st && entry.state !== st) continue;
+      if (st && idx.state !== st) continue;
       out.push(s);
     }
     return out;
@@ -97,7 +95,12 @@ export default memo(function RosterPage({ detail, navigate }) {
     [navigate]
   );
 
-  const openSenator = detail && getSenatorInfo(detail) ? detail : null;
+  // `active` matters because this page stays mounted while hidden. Without it a URL like
+  // #/senate/bills/B001288 mounts the modal inside the display:none roster subtree, where it
+  // is invisible but its effect still sets body.overflow = "hidden" — leaving the page the
+  // user IS looking at unable to scroll. Pre-existing; the detail segment only reaches this
+  // page from the roster tab in normal use, but a hand-edited URL or stale bookmark gets there.
+  const openSenator = active && detail && getSenatorInfo(detail) ? detail : null;
 
   return (
     <>

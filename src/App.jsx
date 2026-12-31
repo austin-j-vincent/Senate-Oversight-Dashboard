@@ -22,7 +22,10 @@ const PAGES = [
     id: "committees",
     chamber: "senate",
     tab: "committees",
-    title: ({ chamber }) => `${CHAMBER_LABELS[chamber]} Oversight Contact Directory`,
+    // Was "… Oversight Contact Directory" — the old app name, left behind by the rename and
+    // the most visible instance of it, since Committees is the default tab and this is also
+    // the fallback header for every (unbuilt) House tab.
+    title: ({ chamber }) => `${CHAMBER_LABELS[chamber]} Committees`,
     render: ({ query, committee, who, navigate }) => (
       <CommitteesPage query={query} openCommittee={committee} highlightWho={who} navigate={navigate} />
     ),
@@ -32,7 +35,7 @@ const PAGES = [
     chamber: "senate",
     tab: "roster",
     title: () => "Senate Roster",
-    render: ({ detail, navigate }) => <RosterPage detail={detail} navigate={navigate} />,
+    render: ({ detail, navigate }, active) => <RosterPage detail={detail} active={active} navigate={navigate} />,
   },
   {
     id: "bills",
@@ -93,7 +96,13 @@ export default function App() {
   const { chamber, tab, navigate } = route;
 
   const activePage = PAGES.find((p) => p.chamber === chamber && p.tab === tab) || null;
-  const title = (activePage ?? PAGES[0]).title(route);
+  // An unbuilt tab names itself ("House Bills") rather than borrowing the first page's
+  // title. The old fallback was the generic app name, which read fine on any tab; the
+  // renamed titles are tab-specific, so falling back to one of them would caption the
+  // Bills placeholder "House Committees".
+  const title = activePage
+    ? activePage.title(route)
+    : `${CHAMBER_LABELS[chamber]} ${TAB_LABELS[tab]}`;
 
   return (
     <div style={SHELL}>
@@ -120,7 +129,7 @@ export default function App() {
       <div style={{ paddingBottom: "calc(110px + env(safe-area-inset-bottom))" }}>
         {PAGES.map((p) => (
           <div key={p.id} style={{ display: p === activePage ? "" : "none" }}>
-            {p.render(route)}
+            {p.render(route, p === activePage)}
           </div>
         ))}
         {!activePage && (

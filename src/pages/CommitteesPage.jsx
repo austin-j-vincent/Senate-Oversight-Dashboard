@@ -6,7 +6,7 @@ import PartyLegend from "../components/PartyLegend";
 import PartyTag from "../components/PartyTag";
 import PageFooter from "../components/PageFooter";
 import CollapsiblePanel from "../components/CollapsiblePanel";
-import { getSenatorInfo } from "../lib/senators";
+import { getSenatorInfo, SEARCH_INDEX } from "../lib/senators";
 import { fold } from "../lib/search";
 import { PAGE_MAIN, EMPTY_STATE, MONO, SERIF_DISPLAY, SERIF_BODY } from "../lib/styles";
 
@@ -150,17 +150,18 @@ export default memo(function CommitteesPage({ query = "", openCommittee = "", hi
   const filtered = useMemo(() => {
     if (!search && filterParty === "all" && !filterState) return committees;
 
-    // Folded once per pass, not once per member: this ran for every member of all 17
-    // committees on every keystroke, and the predicate itself was rebuilt per committee.
+    // Nothing is folded per member any more: the query folds once per pass and the member
+    // text comes pre-folded from SEARCH_INDEX. Before, fold() ran twice for every member of
+    // all 17 committees on every keystroke, and the predicate itself was rebuilt per committee.
     const q = fold(search);
     const st = fold(filterState);
     const matches = (bioguide) => {
       const info = getSenatorInfo(bioguide);
       if (!info) return false;
-      const { first, last, party, state } = info;
-      if (q && !fold(`${first} ${last}`).includes(q) && !fold(state).includes(q)) return false;
-      if (filterParty !== "all" && party !== filterParty) return false;
-      if (st && fold(state) !== st) return false;
+      const idx = SEARCH_INDEX[bioguide];
+      if (q && !idx.name.includes(q) && !idx.state.includes(q)) return false;
+      if (filterParty !== "all" && info.party !== filterParty) return false;
+      if (st && idx.state !== st) return false;
       return true;
     };
 
