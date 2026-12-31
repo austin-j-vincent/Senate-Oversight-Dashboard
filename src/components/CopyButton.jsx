@@ -1,13 +1,21 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 // Copy-to-clipboard button with a transient "✓ Copied" state.
 // Prefers the async Clipboard API (secure contexts); falls back to a
 // temporary textarea + execCommand for http / older browsers.
 export default function CopyButton({ text, label }) {
   const [copied, setCopied] = useState(false);
+  const timer = useRef(null);
+
+  // Clear the pending reset on unmount. Committee panels mount and unmount hundreds of
+  // these as filters change, and a fired timeout on an unmounted component is a wasted
+  // state update at best.
+  useEffect(() => () => clearTimeout(timer.current), []);
+
   const markCopied = () => {
     setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopied(false), 1800);
   };
   const handleCopy = () => {
     if (navigator.clipboard?.writeText) {

@@ -23,8 +23,8 @@ export default defineConfig({
       registerType: "prompt",
       includeAssets: ["icon.svg"],
       manifest: {
-        name: "Senate Oversight Contact Directory",
-        short_name: "Senate Directory",
+        name: "Senate Oversight Dashboard",
+        short_name: "Senate Dashboard",
         description:
           "Senate committee rosters with phone numbers and DC office addresses.",
         // both mirror --bg-navy in src/index.css; keep in sync (manifest JSON can't use CSS vars)

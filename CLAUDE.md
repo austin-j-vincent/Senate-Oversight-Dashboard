@@ -1,0 +1,1 @@
+The goal of this project is to allow for easy visibility into Congress' current work (via Bills) and how to best raise concerns with electeds based on current events (via Contact and Directory). All features and builds should support his mission.

@@ -91,5 +91,6 @@ input::placeholder { color: var(--text-tertiary); }
 input:focus, select:focus { outline: none; border-color: var(--gold); }
 button { cursor: pointer; }
 
-/* Bills rows: the panel clips overflow, so draw the keyboard focus ring inside the button. */
-.bill-row-toggle:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+/* Collapsible panels (committees and bills): the card clips overflow, so draw the keyboard
+   focus ring inside the button. Previously .bill-row-toggle, when only bills had one. */
+.panel-toggle:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }

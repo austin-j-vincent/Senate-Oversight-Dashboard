@@ -1,11 +1,6 @@
 import { useState } from "react";
 import { BILL_CATEGORIES, getCategory } from "../lib/billCategories";
-
-// Visually hidden but read by screen readers.
-const SR_ONLY = {
-  position: "absolute", width: "1px", height: "1px", padding: 0, margin: "-1px",
-  overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap", border: 0,
-};
+import { SR_ONLY } from "../lib/styles";
 
 // Category tag, styled like the roster's party/state tags (e.g. "R-TN"). The faint outline
 // keeps the darkest colors (Animals, Private Legislation) visible on the navy background.

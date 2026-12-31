@@ -1,19 +1,29 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, memo } from "react";
 import committees from "../data/committees.json";
-import meta from "../data/meta.json";
 import CopyButton from "../components/CopyButton";
 import FilterControls from "../components/FilterControls";
 import PartyLegend from "../components/PartyLegend";
-import { getSenatorInfo, partyColor, partyLabel } from "../lib/senators";
-import { formatDate } from "../lib/format";
+import PartyTag from "../components/PartyTag";
+import PageFooter from "../components/PageFooter";
+import CollapsiblePanel from "../components/CollapsiblePanel";
+import { getSenatorInfo, SEARCH_INDEX } from "../lib/senators";
+import { fold } from "../lib/search";
+import { PAGE_MAIN, EMPTY_STATE, MONO, SERIF_DISPLAY, SERIF_BODY } from "../lib/styles";
 
-function SenatorRow({ bioguide, highlight }) {
+const COLUMN_LABEL = {
+  color: "var(--text-tertiary)",
+  fontSize: "10px",
+  fontWeight: "700",
+  letterSpacing: "0.12em",
+  textTransform: "uppercase",
+};
+
+// Memoized: a committee's roster only changes when the filters change, so unrelated
+// re-renders of the page skip every row.
+const SenatorRow = memo(function SenatorRow({ bioguide, highlight }) {
   const info = getSenatorInfo(bioguide);
   if (!info) return null;
   const { first, last, party, state, phone, address } = info;
-  const displayName = last;
-  const tag = partyLabel(party, state);
-  const color = partyColor(party);
 
   return (
     <div data-bioguide={bioguide} style={{
@@ -27,20 +37,9 @@ function SenatorRow({ bioguide, highlight }) {
       transition: "background 0.3s",
     }}>
       <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "5px" }}>
-        <span style={{
-          display: "inline-block",
-          padding: "2px 7px",
-          borderRadius: "3px",
-          fontSize: "11px",
-          fontWeight: "700",
-          letterSpacing: "0.04em",
-          background: color,
-          color: "var(--cream)",
-          whiteSpace: "nowrap",
-          flexShrink: 0,
-        }}>{tag}</span>
-        <span style={{ color: "var(--parchment)", fontFamily: "'Libre Baskerville', Georgia, serif", fontWeight: "600" }}>
-          {first} {displayName}
+        <PartyTag party={party} state={state} style={{ flexShrink: 0 }} />
+        <span style={{ color: "var(--parchment)", fontFamily: SERIF_BODY, fontWeight: "600" }}>
+          {first} {last}
         </span>
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px", paddingLeft: "4px" }}>
@@ -48,7 +47,7 @@ function SenatorRow({ bioguide, highlight }) {
           <a href={`tel:${phone}`} style={{
             color: "var(--link)",
             textDecoration: "none",
-            fontFamily: "'Courier Prime', 'Courier New', monospace",
+            fontFamily: MONO,
             fontSize: "12px",
             whiteSpace: "nowrap",
           }}>{phone}</a>
@@ -62,12 +61,11 @@ function SenatorRow({ bioguide, highlight }) {
       </div>
     </div>
   );
-}
+});
 
-function CommitteePanel({ committee, forceOpen, highlightBioguide }) {
+const CommitteePanel = memo(function CommitteePanel({ committee, forceOpen, highlightBioguide }) {
   const [open, setOpen] = useState(false);
-  const allMembers = [...committee.majority, ...committee.minority];
-  const uniqueMembers = [...new Set(allMembers)];
+  const uniqueMembers = new Set([...committee.majority, ...committee.minority]);
 
   // Open programmatically when this committee is the one requested via the URL
   // (e.g. jumped here from a senator's card). Manual toggling still works afterward.
@@ -75,58 +73,32 @@ function CommitteePanel({ committee, forceOpen, highlightBioguide }) {
     if (forceOpen) setOpen(true);
   }, [forceOpen]);
 
-  return (
-    <div id={`committee-${committee.id}`} style={{
-      marginBottom: "10px",
-      border: "1px solid var(--border-gold)",
-      borderRadius: "6px",
-      overflow: "hidden",
-      background: "var(--surface-panel)",
-      boxShadow: open ? "0 4px 24px var(--shadow-panel)" : "none",
-      transition: "box-shadow 0.3s",
-      scrollMarginTop: "72px",
-    }}>
-      <button
-        onClick={() => setOpen(o => !o)}
-        style={{
-          width: "100%",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          padding: "14px 20px",
-          background: open ? "var(--surface-panel-head-open)" : "var(--surface-panel-head)",
-          border: "none",
-          cursor: "pointer",
-          textAlign: "left",
-          borderBottom: open ? "1px solid var(--border-gold-strong)" : "none",
-          transition: "background 0.2s",
-        }}
-      >
-        <div>
-          <span style={{
-            color: "var(--gold)",
-            fontFamily: "'Playfair Display', 'Times New Roman', serif",
-            fontSize: "15px",
-            fontWeight: "700",
-            letterSpacing: "0.02em",
-          }}>{committee.name}</span>
-          <span style={{
-            marginLeft: "14px",
-            color: "var(--text-tertiary)",
-            fontSize: "12px",
-            fontFamily: "'Courier Prime', monospace",
-          }}>{uniqueMembers.length} senators</span>
-        </div>
-        <span style={{
-          color: "var(--gold)",
-          fontSize: "18px",
-          transform: open ? "rotate(180deg)" : "rotate(0deg)",
-          transition: "transform 0.25s",
-          lineHeight: 1,
-        }}>▾</span>
-      </button>
+  const header = (
+    <div>
+      <span style={{
+        color: "var(--gold)",
+        fontFamily: SERIF_DISPLAY,
+        fontSize: "15px",
+        fontWeight: "700",
+        letterSpacing: "0.02em",
+      }}>{committee.name}</span>
+      <span style={{
+        marginLeft: "14px",
+        color: "var(--text-tertiary)",
+        fontSize: "12px",
+        fontFamily: "'Courier Prime', monospace",
+      }}>{uniqueMembers.size} senators</span>
+    </div>
+  );
 
-      {open && (
+  return (
+    <CollapsiblePanel
+      id={`committee-${committee.id}`}
+      open={open}
+      onToggle={() => setOpen((o) => !o)}
+      scrollMarginTop="72px"
+      header={header}
+      body={() => (
         <div>
           <div style={{
             padding: "6px 16px 4px",
@@ -134,8 +106,8 @@ function CommitteePanel({ committee, forceOpen, highlightBioguide }) {
             display: "flex",
             gap: "24px",
           }}>
-            <span style={{ color: "var(--text-tertiary)", fontSize: "10px", fontWeight: "700", letterSpacing: "0.12em", textTransform: "uppercase" }}>Senator</span>
-            <span style={{ color: "var(--text-tertiary)", fontSize: "10px", fontWeight: "700", letterSpacing: "0.12em", textTransform: "uppercase" }}>Phone · DC Mailing Address</span>
+            <span style={COLUMN_LABEL}>Senator</span>
+            <span style={COLUMN_LABEL}>Phone · DC Mailing Address</span>
           </div>
           <div style={{ background: "var(--surface-rows)" }}>
             {committee.majority.map(b => <SenatorRow key={`maj-${b}`} bioguide={b} highlight={b === highlightBioguide} />)}
@@ -144,11 +116,11 @@ function CommitteePanel({ committee, forceOpen, highlightBioguide }) {
           </div>
         </div>
       )}
-    </div>
+    />
   );
-}
+});
 
-export default function CommitteesPage({ query = "", openCommittee = "", highlightWho = "", navigate = () => {} }) {
+export default memo(function CommitteesPage({ query = "", openCommittee = "", highlightWho = "", navigate = () => {} }) {
   const [search, setSearch] = useState("");
   const [filterParty, setFilterParty] = useState("all");
   const [filterState, setFilterState] = useState("");
@@ -178,28 +150,33 @@ export default function CommitteesPage({ query = "", openCommittee = "", highlig
   const filtered = useMemo(() => {
     if (!search && filterParty === "all" && !filterState) return committees;
 
-    return committees.map(c => {
-      const filterMember = (bioguide) => {
-        const info = getSenatorInfo(bioguide);
-        if (!info) return false;
-        const { first, last, party, state } = info;
-        const displayName = last;
-        const fullName = `${first} ${displayName}`.toLowerCase();
-        const matchSearch = !search || fullName.includes(search.toLowerCase()) || state.toLowerCase().includes(search.toLowerCase());
-        const matchParty = filterParty === "all" || party === filterParty;
-        const matchState = !filterState || state.toLowerCase() === filterState.toLowerCase();
-        return matchSearch && matchParty && matchState;
-      };
-      const maj = c.majority.filter(filterMember);
-      const min = c.minority.filter(filterMember);
-      if (maj.length === 0 && min.length === 0) return null;
-      return { ...c, majority: maj, minority: min };
-    }).filter(Boolean);
+    // Nothing is folded per member any more: the query folds once per pass and the member
+    // text comes pre-folded from SEARCH_INDEX. Before, fold() ran twice for every member of
+    // all 17 committees on every keystroke, and the predicate itself was rebuilt per committee.
+    const q = fold(search);
+    const st = fold(filterState);
+    const matches = (bioguide) => {
+      const info = getSenatorInfo(bioguide);
+      if (!info) return false;
+      const idx = SEARCH_INDEX[bioguide];
+      if (q && !idx.name.includes(q) && !idx.state.includes(q)) return false;
+      if (filterParty !== "all" && info.party !== filterParty) return false;
+      if (st && idx.state !== st) return false;
+      return true;
+    };
+
+    const out = [];
+    for (const c of committees) {
+      const majority = c.majority.filter(matches);
+      const minority = c.minority.filter(matches);
+      if (majority.length || minority.length) out.push({ ...c, majority, minority });
+    }
+    return out;
   }, [search, filterParty, filterState]);
 
   return (
     <>
-      <main style={{ maxWidth: "var(--container)", margin: "0 auto", padding: "14px 16px 40px" }}>
+      <main style={PAGE_MAIN}>
 
         <FilterControls
           search={search} setSearch={setSearch}
@@ -211,7 +188,7 @@ export default function CommitteesPage({ query = "", openCommittee = "", highlig
         <PartyLegend hint="Majority first · tap to expand" />
 
         {filtered.length === 0 ? (
-          <div style={{ textAlign: "center", padding: "60px 0", color: "var(--text-faint)" }}>
+          <div style={EMPTY_STATE}>
             No results match your filters.
           </div>
         ) : (
@@ -226,18 +203,7 @@ export default function CommitteesPage({ query = "", openCommittee = "", highlig
         )}
       </main>
 
-      <footer style={{
-        borderTop: "1px solid var(--border-gold-faint)",
-        padding: "20px 32px",
-        textAlign: "center",
-        color: "var(--text-faint)",
-        fontSize: "11px",
-        letterSpacing: "0.05em",
-      }}>
-        SOURCE: Congress.gov API · congress-legislators · Committee membership subject to change
-        <br />
-        Last Updated: {formatDate(meta.lastUpdated)} · US Capitol Switchboard: 202-224-3121
-      </footer>
+      <PageFooter source="SOURCE: Congress.gov API · congress-legislators · Committee membership subject to change" />
     </>
   );
-}
+});

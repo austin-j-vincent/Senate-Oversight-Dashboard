@@ -1,15 +1,15 @@
 import { useState, useMemo, memo } from "react";
-import meta from "../data/meta.json";
 import BillFilterControls from "../components/BillFilterControls";
 import CategoryLegend, { CategoryPill } from "../components/CategoryLegend";
+import PageFooter from "../components/PageFooter";
+import CollapsiblePanel from "../components/CollapsiblePanel";
 import { BILLS, billLabel } from "../lib/bills";
 import { getCategory } from "../lib/billCategories";
-import { formatDate, formatDateNumeric } from "../lib/format";
+import { formatDateNumeric } from "../lib/format";
+import { fold } from "../lib/search";
+import { PAGE_MAIN, EMPTY_STATE, SERIF_DISPLAY } from "../lib/styles";
 
 const PAGE_SIZE = 50;
-
-// Lowercase and strip accents, so "lujan" finds "Luján".
-const fold = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 // "S. 5696" / "s5696" / "5696" all match: compare with spaces and periods stripped.
 const numberKey = (s) => s.toLowerCase().replace(/[\s.]/g, "");
@@ -20,14 +20,15 @@ function matchesNumber(bill, qNum) {
   return numberKey(`${bill.type}${bill.number}`).startsWith(qNum) || bill.number.startsWith(qNum);
 }
 
-function matchesSearch(bill, q) {
-  if (!q) return true;
+// Takes a query prepared once per filter pass rather than per bill — fold() and
+// numberKey() were both re-running for all ~200 rows on every keystroke.
+function matchesSearch(bill, { folded, num }) {
+  if (!folded) return true;
   const cat = getCategory(bill.category);
-  const fq = fold(q);
   const text = [bill.title, bill.sponsor?.name, cat.name, cat.abbr]
     .filter(Boolean)
-    .some((f) => fold(f).includes(fq));
-  return text || matchesNumber(bill, numberKey(q));
+    .some((f) => fold(f).includes(folded));
+  return text || matchesNumber(bill, num);
 }
 
 // Collapsed bill row, styled after CommitteePanel. The expanded card is a placeholder until
@@ -37,70 +38,40 @@ const BillPanel = memo(function BillPanel({ bill }) {
   const [open, setOpen] = useState(false);
   const date = formatDateNumeric(bill.introducedDate);
 
-  return (
-    <div style={{
-      marginBottom: "10px",
-      border: "1px solid var(--border-gold)",
-      borderRadius: "6px",
-      overflow: "hidden",
-      background: "var(--surface-panel)",
-      boxShadow: open ? "0 4px 24px var(--shadow-panel)" : "none",
-      transition: "box-shadow 0.3s",
-    }}>
-      <button
-        className="bill-row-toggle"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        style={{
-          fontFamily: "inherit",
-          width: "100%",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "12px",
-          padding: "14px 20px",
-          background: open ? "var(--surface-panel-head-open)" : "var(--surface-panel-head)",
-          border: "none",
-          cursor: "pointer",
-          textAlign: "left",
-          borderBottom: open ? "1px solid var(--border-gold-strong)" : "none",
-          transition: "background 0.2s",
-        }}
-      >
-        <div style={{ minWidth: 0 }}>
-          {/* Flex-wrap so a date that drops below a long title starts flush left. */}
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", columnGap: "14px", rowGap: "2px" }}>
-            <span style={{
-              color: bill.placeholder ? "var(--text-muted)" : "var(--gold)",
-              fontFamily: "'Playfair Display', 'Times New Roman', serif",
-              fontSize: "15px",
-              fontWeight: "700",
-              letterSpacing: "0.02em",
-            }}>{billLabel(bill)}</span>
-            {date && (
-              <span style={{
-                color: "var(--text-tertiary)",
-                fontSize: "12px",
-                fontFamily: "'Courier Prime', monospace",
-                whiteSpace: "nowrap",
-              }}>{date}</span>
-            )}
-          </div>
-          <div style={{ marginTop: "7px" }}>
-            <CategoryPill name={bill.category} />
-          </div>
-        </div>
-        <span aria-hidden="true" style={{
-          color: "var(--gold)",
-          fontSize: "18px",
-          transform: open ? "rotate(180deg)" : "rotate(0deg)",
-          transition: "transform 0.25s",
-          lineHeight: 1,
-          flexShrink: 0,
-        }}>▾</span>
-      </button>
+  const header = (
+    <div style={{ minWidth: 0 }}>
+      {/* Flex-wrap so a date that drops below a long title starts flush left. */}
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", columnGap: "14px", rowGap: "2px" }}>
+        <span style={{
+          color: bill.placeholder ? "var(--text-muted)" : "var(--gold)",
+          fontFamily: SERIF_DISPLAY,
+          fontSize: "15px",
+          fontWeight: "700",
+          letterSpacing: "0.02em",
+        }}>{billLabel(bill)}</span>
+        {date && (
+          <span style={{
+            color: "var(--text-tertiary)",
+            fontSize: "12px",
+            fontFamily: "'Courier Prime', monospace",
+            whiteSpace: "nowrap",
+          }}>{date}</span>
+        )}
+      </div>
+      <div style={{ marginTop: "7px" }}>
+        <CategoryPill name={bill.category} />
+      </div>
+    </div>
+  );
 
-      {open && (
+  return (
+    <CollapsiblePanel
+      open={open}
+      onToggle={() => setOpen((o) => !o)}
+      header={header}
+      buttonStyle={{ fontFamily: "inherit", gap: "12px" }}
+      chevronStyle={{ flexShrink: 0 }}
+      body={() => (
         <div style={{
           padding: "14px 20px",
           background: "var(--surface-rows)",
@@ -111,7 +82,7 @@ const BillPanel = memo(function BillPanel({ bill }) {
           Bill details coming soon.
         </div>
       )}
-    </div>
+    />
   );
 });
 
@@ -126,7 +97,8 @@ export default memo(function BillsPage() {
   const updateCategory = (v) => { setCategory(v); setVisibleCount(PAGE_SIZE); };
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const raw = search.trim();
+    const q = { folded: fold(raw), num: numberKey(raw) };
     return BILLS.filter((b) => (!category || getCategory(b.category).name === category) && matchesSearch(b, q));
   }, [search, category]);
 
@@ -135,7 +107,7 @@ export default memo(function BillsPage() {
 
   return (
     <>
-      <main style={{ maxWidth: "var(--container)", margin: "0 auto", padding: "14px 16px 40px" }}>
+      <main style={PAGE_MAIN}>
 
         <BillFilterControls
           search={search} setSearch={updateSearch}
@@ -144,7 +116,7 @@ export default memo(function BillsPage() {
         <CategoryLegend hint="Newest first · tap to expand" />
 
         {filtered.length === 0 ? (
-          <div style={{ textAlign: "center", padding: "60px 0", color: "var(--text-faint)" }}>
+          <div style={EMPTY_STATE}>
             No bills match your filters.
           </div>
         ) : (
@@ -183,18 +155,8 @@ export default memo(function BillsPage() {
         )}
       </main>
 
-      <footer style={{
-        borderTop: "1px solid var(--border-gold-faint)",
-        padding: "20px 32px",
-        textAlign: "center",
-        color: "var(--text-faint)",
-        fontSize: "11px",
-        letterSpacing: "0.05em",
-      }}>
-        SOURCE: Congress.gov API · Bill data is placeholder
-        <br />
-        Last Updated: {formatDate(meta.lastUpdated)} · US Capitol Switchboard: 202-224-3121
-      </footer>
+      <PageFooter source="SOURCE: Congress.gov API · Bill data is placeholder" />
+
     </>
   );
 });

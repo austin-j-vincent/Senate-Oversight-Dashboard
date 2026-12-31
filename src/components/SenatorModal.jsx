@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import CopyButton from "./CopyButton";
+import PartyTag from "./PartyTag";
 import { CommitteesIcon } from "./icons";
-import { getSenatorInfo, partyColor, partyLabel, committeesForSenator } from "../lib/senators";
+import { getSenatorInfo, partyColor, committeesForSenator } from "../lib/senators";
+import { MONO, SERIF_DISPLAY, SERIF_BODY } from "../lib/styles";
 
 // Senator photo with a graceful fallback: some records have no imageUrl (and remote
 // images occasionally fail to load), so fall back to an initials monogram.
@@ -31,7 +33,7 @@ function Photo({ src, first, last, party }) {
         />
       ) : (
         <span style={{
-          fontFamily: "'Playfair Display', 'Times New Roman', serif",
+          fontFamily: SERIF_DISPLAY,
           fontSize: "36px",
           fontWeight: 700,
           color: "var(--cream)",
@@ -54,7 +56,10 @@ function FieldLabel({ children }) {
 // Full-screen senator dashboard. Opened via #/senate/roster/<bioguide>; closes by
 // dropping the detail segment (X, backdrop click, Escape, or browser back).
 export default function SenatorModal({ bioguide, navigate }) {
-  const close = () => navigate("senate", "roster");
+  // Stable, so the Escape listener below can depend on it honestly instead of suppressing
+  // the dependency warning. navigate is itself stable (useCallback in useHashRoute), so
+  // this identity holds for the life of the modal and the effect runs once.
+  const close = useCallback(() => navigate("senate", "roster"), [navigate]);
 
   // Escape closes; lock body scroll while the modal is open.
   useEffect(() => {
@@ -66,25 +71,12 @@ export default function SenatorModal({ bioguide, navigate }) {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [close]);
 
   const info = getSenatorInfo(bioguide);
   if (!info) return null;
   const { first, last, party, state, phone, address, imageUrl, website, leadership, nextElection } = info;
   const committees = committeesForSenator(bioguide);
-
-  const tagStyle = {
-    display: "inline-block",
-    padding: "2px 7px",
-    borderRadius: "3px",
-    fontSize: "11px",
-    fontWeight: "700",
-    letterSpacing: "0.04em",
-    background: partyColor(party),
-    color: "var(--cream)",
-    whiteSpace: "nowrap",
-  };
 
   return (
     <div
@@ -147,7 +139,7 @@ export default function SenatorModal({ bioguide, navigate }) {
           <Photo src={imageUrl} first={first} last={last} party={party} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <h2 style={{
-              fontFamily: "'Libre Baskerville', Georgia, serif",
+              fontFamily: SERIF_BODY,
               fontSize: "20px",
               fontWeight: 700,
               color: "var(--parchment)",
@@ -155,7 +147,7 @@ export default function SenatorModal({ bioguide, navigate }) {
               lineHeight: 1.2,
             }}>{first} {last}</h2>
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", marginBottom: "10px" }}>
-              <span style={tagStyle}>{partyLabel(party, state)}</span>
+              <PartyTag party={party} state={state} />
               {leadership && (
                 <span style={{
                   display: "inline-block",
@@ -179,7 +171,7 @@ export default function SenatorModal({ bioguide, navigate }) {
                 color: "var(--link)",
                 fontSize: "12px",
                 textDecoration: "none",
-                fontFamily: "'Courier Prime', 'Courier New', monospace",
+                fontFamily: MONO,
               }}>Official website ↗</a>
             )}
           </div>
@@ -193,7 +185,7 @@ export default function SenatorModal({ bioguide, navigate }) {
               <a href={`tel:${phone}`} style={{
                 color: "var(--link)",
                 textDecoration: "none",
-                fontFamily: "'Courier Prime', 'Courier New', monospace",
+                fontFamily: MONO,
                 fontSize: "13px",
                 whiteSpace: "nowrap",
               }}>{phone}</a>
@@ -221,7 +213,7 @@ export default function SenatorModal({ bioguide, navigate }) {
               <CommitteesIcon size={30} />
             </button>
             <h3 style={{
-              fontFamily: "'Playfair Display', 'Times New Roman', serif",
+              fontFamily: SERIF_DISPLAY,
               fontSize: "15px",
               fontWeight: 700,
               color: "var(--gold)",
