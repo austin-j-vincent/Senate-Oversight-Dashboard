@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 // Hash route shape: #/<chamber>/<tab>[/<detail>][?q=<query>]
 //   e.g. #/senate/committees, #/senate/roster/B001288, #/senate/committees?q=Tim+Scott
@@ -47,16 +47,28 @@ export function useHashRoute() {
     if (window.location.hash !== canonical) {
       window.history.replaceState(null, "", canonical);
     }
-    const onChange = () => setRoute(parseHash());
+    // Bail out when a hashchange resolves to the same route. Browsers fire hashchange for
+    // things that do not change any field we read, and a fresh object from setRoute would
+    // re-render every page even though nothing moved.
+    const onChange = () => setRoute((prev) => {
+      const next = parseHash();
+      const same = Object.keys(next).every((k) => next[k] === prev[k]);
+      return same ? prev : next;
+    });
     window.addEventListener("hashchange", onChange);
     return () => window.removeEventListener("hashchange", onChange);
   }, []);
 
   // navigate(chamber, tab, { detail, query }) — the third arg is optional so existing
   // two-arg callers keep emitting clean #/<chamber>/<tab> hashes.
-  const navigate = (chamber, tab, opts = {}) => {
+  //
+  // useCallback with no deps, so the identity is stable for the life of the app. This is
+  // load-bearing rather than cosmetic: navigate is handed to every page, so a fresh function
+  // each render made every child's props compare unequal and turned memo() into pure
+  // overhead — it has to be stable BEFORE memoizing anything downstream is worth doing.
+  const navigate = useCallback((chamber, tab, opts = {}) => {
     window.location.hash = toHash({ chamber, tab, detail: opts.detail, query: opts.query, committee: opts.committee, who: opts.who });
-  };
+  }, []);
 
   return { ...route, navigate };
 }
