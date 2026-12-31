@@ -13,9 +13,9 @@
 // Resilient by design: on any failure it leaves the committed JSON untouched so the
 // build still succeeds with last-known-good data.
 import { writeFile, readFile, mkdir } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { load as yamlLoad } from "js-yaml";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -61,20 +61,45 @@ const STATES = {
   Virginia: "VA", Washington: "WA", "West Virginia": "WV", Wisconsin: "WI", Wyoming: "WY",
 };
 
+// FALLBACK ONLY — prefer fetchCongressNumber() below, which asks the API.
+//
 // Which Congress is sitting on a given date. The Nth Congress convenes January 3 of year
 // 1789 + 2(N-1), so the inverse is N = (startYear - 1789) / 2 + 1, where startYear is the
 // odd year it opened. January 1-2 of an odd year still belongs to the OUTGOING Congress
 // (the new one is not sworn in until the 3rd), which is what the boundary check handles.
-//
-// Nothing here is hardcoded to a particular Congress on purpose: this script used to pin
-// /member/congress/119, which by construction could not return senators newly seated in
-// the 120th. The roster fetch is now congress-agnostic and this is only used to label the
-// data and to pick a leadership role.
 export function currentCongress(date = new Date()) {
   const year = date.getUTCFullYear();
   const beforeJan3 = date.getUTCMonth() === 0 && date.getUTCDate() < 3;
   const startYear = year % 2 === 1 ? (beforeJan3 ? year - 2 : year) : year - 1;
   return (startYear - 1789) / 2 + 1;
+}
+
+// The Congress number stamped into meta.json, which the UI header renders.
+//
+// Taken from the API rather than the system clock ON PURPOSE. The roster comes from
+// /member?currentMember=true, so asking the same API which Congress is current keeps the
+// label and the roster moving together. A clock-derived number can disagree with the data
+// in both directions: on January 4 it would stamp the new Congress even if the member list
+// has not rolled over yet, and the API pre-stages terms, so a roster that rolls over
+// early would get stamped with the outgoing number.
+//
+// Falls back to the date if the endpoint is unavailable — a slightly wrong label beats
+// failing the whole refresh over a cosmetic field.
+async function fetchCongressNumber() {
+  try {
+    const j = await getJSON(`${API}/congress/current?api_key=${KEY}&format=json`);
+    const n = Number(j?.congress?.number);
+    if (Number.isInteger(n) && n > 0) return n;
+    throw new Error(`unexpected payload: ${JSON.stringify(j?.congress ?? j).slice(0, 80)}`);
+  } catch (e) {
+    const fallback = currentCongress();
+    console.warn(`[fetch-congress] /congress/current unavailable (${e.message}) — falling back to ${fallback} from the date.`);
+    annotate(
+      "Congress number from date, not API",
+      `/congress/current failed (${e.message}); labelled the data ${fallback} using the calendar instead.`
+    );
+    return fallback;
+  }
 }
 
 async function getJSON(url) {
@@ -246,7 +271,7 @@ async function main() {
   const prev = existsSync(senPath) ? JSON.parse(await readFile(senPath, "utf8")) : null;
   const prevCommittees = existsSync(cmPath) ? JSON.parse(await readFile(cmPath, "utf8")) : null;
 
-  const congress = currentCongress();
+  const congress = await fetchCongressNumber();
   const classMap = await fetchClassMap();
   const senators = applyFallback(await fetchSenators(classMap, congress), prev);
   const committees = await fetchCommittees();
@@ -344,10 +369,11 @@ async function main() {
   );
   await writeFile(senPath, JSON.stringify(sorted, null, 2) + "\n");
   await writeFile(cmPath, JSON.stringify(committees, null, 2) + "\n");
-  // `congress` labels the DATA, not today's date. The UI reads it instead of computing the
-  // number in the browser: if a fetch ever freezes, a clock-derived label would confidently
-  // print "120th Congress" over a 119th-Congress roster. This way the header can only ever
-  // describe the roster actually on screen.
+  // `congress` is written alongside the roster it was fetched with, and the UI reads it
+  // instead of computing a number in the browser. That matters most when a fetch freezes:
+  // the stamp stays pinned to the data on disk, where a clock-derived label would keep
+  // advancing and eventually print a Congress the roster does not belong to.
+  // See fetchCongressNumber() for why the number comes from the API, not the date.
   await writeFile(
     join(dataDir, "meta.json"),
     JSON.stringify({ lastUpdated, congress }, null, 2) + "\n"
@@ -357,7 +383,18 @@ async function main() {
 
 // Only run when executed directly (npm run fetch-data), so the helpers above can be
 // imported by tests without firing off a few hundred API requests as a side effect.
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+//
+// Node realpath-resolves import.meta.url but NOT process.argv[1], so comparing them with
+// plain resolve() silently no-ops whenever the script is reached through a symlink — on
+// macOS that includes any path under /tmp. A no-op here is the worst possible failure:
+// the step exits 0, CI reads it as a successful fetch, and the staleness tripwire is
+// blind to it. realpathSync on argv[1] makes the two comparable; import.meta.main says it
+// outright on Node 24.2+ but is undefined before that, hence the fallback.
+const isMain =
+  import.meta.main ??
+  (process.argv[1] ? realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) : false);
+
+if (isMain) {
   main().catch((e) => {
     // Exit non-zero so CI can distinguish "upstream unchanged" from "fetch broke" — the
     // two look identical from the committed files alone. This does NOT break the build:
