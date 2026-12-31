@@ -1,6 +1,6 @@
 # Senate Oversight Contact Directory
 
-A single-page directory of U.S. Senate committee rosters for the **119th Congress (2025–2026)**, with each senator's party, DC office phone (click-to-call), and mailing address plus copy-to-clipboard buttons. Built with React + Vite and installable as a **Progressive Web App** (add to home screen, works offline).
+A single-page directory of U.S. Senate committee rosters, with each senator's party, DC office phone (click-to-call), and mailing address plus copy-to-clipboard buttons. Built with React + Vite and installable as a **Progressive Web App** (add to home screen, works offline).
 
 ## Getting started
 
@@ -44,4 +44,4 @@ Replace `public/icon.svg` with real branding and rerun the command to swap them.
 
 ## Data
 
-Membership and contact details sourced from **senate.gov (June 2026)**. Committee assignments are subject to change. Reflects the March 2026 Oklahoma seat change (Mullin → Armstrong). US Capitol switchboard: 202-224-3121.
+Membership and contact details come from the **Congress.gov API**, with committee rosters from **[unitedstates/congress-legislators](https://github.com/unitedstates/congress-legislators)** (the Congress API carries no roster data). Both are fetched at build time by `npm run fetch-data` and committed to [`src/data/`](src/data); CI refreshes them twice weekly. The Congress number shown in the header is stored alongside the data, so it always describes the roster on screen. Committee assignments are subject to change, and take a few weeks to settle after a new Congress is seated. US Capitol switchboard: 202-224-3121.

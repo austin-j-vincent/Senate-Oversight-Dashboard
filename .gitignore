@@ -15,4 +15,5 @@ dev-dist/
 
 # Logs
 *.log
-
+# CI marker for the last successful data fetch (Actions cache, never committed)
+.fetch-success

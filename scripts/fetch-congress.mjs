@@ -4,7 +4,7 @@
 //
 // Sources:
 //   - Members (roster, party, state, phone, DC office address, photo, official website,
-//       leadership role): Congress.gov API  /member/congress/119  +  /member/{bioguideId}
+//       leadership role): Congress.gov API  /member?currentMember=true  +  /member/{bioguideId}
 //   - Committee rosters (majority/minority) — the Congress API has NO roster data,
 //       so this comes from theunitedstates/congress-legislators (bioguideId-keyed).
 //   - Senate class + next-election year: congress-legislators legislators-current.yaml
@@ -13,7 +13,7 @@
 // Resilient by design: on any failure it leaves the committed JSON untouched so the
 // build still succeeds with last-known-good data.
 import { writeFile, readFile, mkdir } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { load as yamlLoad } from "js-yaml";
@@ -22,7 +22,6 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dataDir = join(root, "src", "data");
 const API = "https://api.congress.gov/v3";
 const KEY = process.env.CONGRESS_API_KEY;
-const CONGRESS = 119;
 const MEMBERSHIP_URL =
   "https://raw.githubusercontent.com/unitedstates/congress-legislators/main/committee-membership-current.yaml";
 const LEGISLATORS_URL =
@@ -61,6 +60,50 @@ const STATES = {
   "South Dakota": "SD", Tennessee: "TN", Texas: "TX", Utah: "UT", Vermont: "VT",
   Virginia: "VA", Washington: "WA", "West Virginia": "WV", Wisconsin: "WI", Wyoming: "WY",
 };
+
+// FALLBACK ONLY — prefer fetchCongressNumber() below, which asks the API.
+//
+// Which Congress is sitting on a given date. The Nth Congress convenes January 3 of year
+// 1789 + 2(N-1), so the inverse is N = (startYear - 1789) / 2 + 1, where startYear is the
+// odd year it opened. January 1-2 of an odd year still belongs to the OUTGOING Congress
+// (the new one is not sworn in until the 3rd), which is what the boundary check handles.
+// Day-granularity only: a Congress actually convenes at noon ET on the 3rd, so between
+// 00:00 and 17:00 UTC that day this returns the incoming number slightly early. Reachable
+// only when /congress/current is down, and the field it feeds is a cosmetic label.
+export function currentCongress(date = new Date()) {
+  const year = date.getUTCFullYear();
+  const beforeJan3 = date.getUTCMonth() === 0 && date.getUTCDate() < 3;
+  const startYear = year % 2 === 1 ? (beforeJan3 ? year - 2 : year) : year - 1;
+  return (startYear - 1789) / 2 + 1;
+}
+
+// The Congress number stamped into meta.json, which the UI header renders.
+//
+// Taken from the API rather than the system clock ON PURPOSE. The roster comes from
+// /member?currentMember=true, so asking the same API which Congress is current keeps the
+// label and the roster moving together. A clock-derived number can disagree with the data
+// in both directions: on January 4 it would stamp the new Congress even if the member list
+// has not rolled over yet, and the API pre-stages terms, so a roster that rolls over
+// early would get stamped with the outgoing number.
+//
+// Falls back to the date if the endpoint is unavailable — a slightly wrong label beats
+// failing the whole refresh over a cosmetic field.
+async function fetchCongressNumber() {
+  try {
+    const j = await getJSON(`${API}/congress/current?api_key=${KEY}&format=json`);
+    const n = Number(j?.congress?.number);
+    if (Number.isInteger(n) && n > 0) return n;
+    throw new Error(`unexpected payload: ${JSON.stringify(j?.congress ?? j).slice(0, 80)}`);
+  } catch (e) {
+    const fallback = currentCongress();
+    console.warn(`[fetch-congress] /congress/current unavailable (${e.message}) — falling back to ${fallback} from the date.`);
+    annotate(
+      "Congress number from date, not API",
+      `/congress/current failed (${e.message}); labelled the data ${fallback} using the calendar instead.`
+    );
+    return fallback;
+  }
+}
 
 async function getJSON(url) {
   const r = await fetch(url);
@@ -116,25 +159,49 @@ async function fetchClassMap() {
   }
 }
 
-async function fetchSenators(classMap) {
+async function fetchSenators(classMap, congress, prev) {
   const members = [];
   for (let offset = 0; ; offset += 250) {
+    // Deliberately NOT /member/congress/{n}: that endpoint cannot return a member who was
+    // not in congress {n}, so pinning it meant every senator newly seated in the next
+    // Congress went missing on January 3 and the roster guards below aborted the run.
+    // /member?currentMember=true means "whoever is serving right now" and needs no bump.
     const j = await getJSON(
-      `${API}/member/congress/${CONGRESS}?currentMember=true&limit=250&offset=${offset}&api_key=${KEY}&format=json`
+      `${API}/member?currentMember=true&limit=250&offset=${offset}&api_key=${KEY}&format=json`
     );
     members.push(...(j.members || []));
     if (!j.pagination?.next) break;
   }
-  // The list endpoint exposes each member's CURRENT term, so this selects sitting
-  // senators (a member can't currently serve in both chambers).
+  // terms.item is the member's FULL career history, not just the current term — 45 sitting
+  // members have served in both chambers. So `.some(chamber === "Senate")` would really be
+  // asking "ever a senator", and a former senator now in the House would be counted as a
+  // 101st senator (the guards below only catch the roster SHRINKING, never growing).
+  //
+  // The premise is that an in-progress term has no endYear. Verified against the live API
+  // on 2026-12-31, because this filter is load-bearing — if endYear were populated on a
+  // current Senate term, this would select nobody and the n < 90 guard would freeze the
+  // refresh: all 100 sitting senators have an open Senate term, and 0 carry an endYear on
+  // it. A dual-chamber member shows the pattern plainly (H001082):
+  //   [{chamber:"House of Representatives", startYear:2018, endYear:2026},
+  //    {chamber:"Senate",                   startYear:2026}]
+  // Past terms get closed with endYear; the current one is left open. Senate terms have a
+  // known scheduled end, but the API does not record it here.
   const senators = members.filter((m) =>
-    (m.terms?.item || []).some((t) => t.chamber === "Senate")
+    (m.terms?.item || []).some((t) => t.chamber === "Senate" && !t.endYear)
   );
 
   const out = {};
+  const failed = [];
   const POOL = 8;
   for (let i = 0; i < senators.length; i += POOL) {
-    const recs = await Promise.all(
+    // allSettled, not all: this is ~100 requests twice a week against an API flaky
+    // enough that the workflow already marks the whole step continue-on-error. With
+    // Promise.all a single 5xx — or one brand-new bioguide listed before its detail
+    // record is published, which is most likely at a turnover — rejects the batch and
+    // aborts the entire refresh, senators and committees alike, committing nothing.
+    // A rejected member falls back to its previous record so the roster degrades to one
+    // stale senator instead of freezing wholesale.
+    const settled = await Promise.allSettled(
       senators.slice(i, i + POOL).map(async (s) => {
         const m = (await getJSON(`${API}/member/${s.bioguideId}?api_key=${KEY}&format=json`)).member;
         const last = m.lastName || "";
@@ -150,7 +217,7 @@ async function fetchSenators(classMap) {
         if (nested > 0) imageUrl = imageUrl.slice(nested);
         // Current leadership title, if any (e.g. "Majority Leader"); null for most.
         const leadEntry = Array.isArray(m.leadership)
-          ? (m.leadership.find((l) => l.current) || m.leadership.find((l) => l.congress === CONGRESS))
+          ? (m.leadership.find((l) => l.current) || m.leadership.find((l) => l.congress === congress))
           : null;
         const cls = classMap[s.bioguideId] || {};
         return {
@@ -169,7 +236,53 @@ async function fetchSenators(classMap) {
         };
       })
     );
-    recs.forEach((r) => (out[r.bioguide] = r));
+    settled.forEach((res, j) => {
+      const id = senators[i + j].bioguideId;
+      if (res.status === "fulfilled") { out[res.value.bioguide] = res.value; return; }
+      failed.push({ id, reason: res.reason?.message || String(res.reason) });
+      // Keep the last-known-good record if we have one. Without it the member is simply
+      // absent, which the roster guards then read as a shrinking Senate.
+      //
+      // leadership is dropped rather than carried over, matching the rule applyFallback
+      // documents: null means "no current role" and must never be restored from stale
+      // data. Copying the whole record would keep showing "Majority Whip" for someone who
+      // stepped down on a run where their detail request happened to fail. Under-claiming
+      // a title for one cycle is the safe direction.
+      if (prev?.[id]) out[id] = { ...prev[id], leadership: null };
+    });
+  }
+
+  if (failed.length) {
+    for (const f of failed) console.warn(`[fetch-congress] detail fetch failed for ${f.id}: ${f.reason}`);
+
+    const recovered = failed.filter((f) => out[f.id]).length;
+
+    // Tolerating failures individually is right; tolerating ALL of them is not. If every
+    // detail request 503s, every record is served from prev, the output is byte-identical,
+    // and the script exits 0 — so CI reads the fetch as successful, resets the
+    // last-success marker, and data-health reports "healthy" forever while nothing is
+    // refreshing. That is the silent freeze this whole branch exists to prevent.
+    //
+    // The guard counts records SERVED FROM PREV, not raw failures, and the difference
+    // matters at exactly the turnover this work targets: a newly seated senator can be in
+    // the member list before their detail record is published, and a dozen of those at
+    // once would breach a flat failure cap and abort the refresh on the very day it needs
+    // to run. A new member has no prev entry, so they do not count here — they are simply
+    // absent, which the roster floor below catches loudly and correctly. What this
+    // measures is the one shape that fails quietly: a roster mostly rebuilt from cache.
+    const LIMIT = Math.max(1, Math.floor(senators.length / 10));
+    if (recovered > LIMIT)
+      throw new Error(
+        `${recovered} of ${senators.length} senators were served from last-known-good after their detail ` +
+          `request failed (tolerating at most ${LIMIT}) — treating as an upstream outage rather than ` +
+          `committing a roster that is largely stale. First failure: ${failed[0].reason}`
+      );
+
+    annotate(
+      "Member detail fetches failed",
+      `${failed.length} of ${senators.length} member detail requests failed (${recovered} served from ` +
+        `last-known-good, ${failed.length - recovered} dropped): ${failed.map((f) => f.id).join(", ")}.`
+    );
   }
   return out;
 }
@@ -224,8 +337,9 @@ async function main() {
   const prev = existsSync(senPath) ? JSON.parse(await readFile(senPath, "utf8")) : null;
   const prevCommittees = existsSync(cmPath) ? JSON.parse(await readFile(cmPath, "utf8")) : null;
 
+  const congress = await fetchCongressNumber();
   const classMap = await fetchClassMap();
-  const senators = applyFallback(await fetchSenators(classMap), prev);
+  const senators = applyFallback(await fetchSenators(classMap, congress, prev), prev);
   const committees = await fetchCommittees();
 
   // Sanity guards. These all throw BEFORE any write, so committed data survives a bad
@@ -234,6 +348,26 @@ async function main() {
   // the old values on the next run.
   const n = Object.keys(senators).length;
   if (n < 90) throw new Error(`only ${n} senators fetched — aborting to protect committed data`);
+
+  // The only direction that was unguarded. The Senate has exactly 100 seats, so more than
+  // 100 records is always wrong — and the open-term filter above can produce it: if the API
+  // briefly lists an outgoing and an incoming senator for the same seat during the swearing-in
+  // window, both have an open Senate term. Left unguarded that writes 101+, CI commits it as
+  // last-known-good, the fetch SUCCEEDS so the tripwire stays green, and the inflated count
+  // becomes prevN — so the next correct 100-senator run trips the shrink guard below and
+  // wedges the refresh until someone manually dispatches with ALLOW_ROSTER_DROP. Precisely
+  // the week this matters, so fail closed instead.
+  if (n > 100) {
+    const byState = {};
+    for (const s of Object.values(senators)) (byState[s.state] ||= []).push(`${s.first} ${s.last}`);
+    const doubled = Object.entries(byState).filter(([, v]) => v.length > 2);
+    throw new Error(
+      `${n} senators fetched but the Senate seats 100 — aborting to protect committed data. ` +
+        (doubled.length
+          ? `States with more than 2: ${doubled.map(([st, v]) => `${st} (${v.join(", ")})`).join("; ")}.`
+          : `No state has more than 2, so this is likely a duplicate or a stale open term.`)
+    );
+  }
 
   // A flat floor can't catch losing a handful of records to a truncated pagination
   // response, and applyFallback only restores empty FIELDS — it cannot resurrect a
@@ -285,11 +419,49 @@ async function main() {
     }
   }
 
-  // Flag any committee member missing from the senator set (renders as nothing in the UI).
+  // Flag any committee member missing from the senator set (SenatorRow renders null for an
+  // unresolved bioguide, so the member silently vanishes from the panel rather than erroring).
+  //
+  // A FEW unresolved members is ordinary churn. A LOT means the upstream membership YAML is
+  // describing a different Senate than the roster does — which is exactly what happens for
+  // the first weeks of a new Congress, because congress-legislators only republishes
+  // committee-membership-current.yaml once committees re-organize. That window is populated
+  // but stale, so the empty-roster fallback above never notices it. Expect this to fire
+  // during January after a turnover and then go quiet on its own; it means "transition in
+  // progress", not a bug to chase.
   const known = new Set(Object.keys(senators));
-  for (const c of committees)
-    for (const b of [...c.majority, ...c.minority])
-      if (!known.has(b)) console.warn(`[fetch-congress] ${c.id}: member ${b} not in senator set`);
+  for (const c of committees) {
+    const members = [...c.majority, ...c.minority];
+    const missing = members.filter((b) => !known.has(b));
+    for (const b of missing) console.warn(`[fetch-congress] ${c.id}: member ${b} not in senator set`);
+    // Thresholds: 3+ missing OR more than a quarter of a small committee. A proportional
+    // gate alone does NOT fire in the case this is for — a turnover replaces roughly 10-13
+    // of 100 senators, so a 20-member committee still on the old roster has only 2-3
+    // unresolved members, i.e. 10-15%, and a 25% gate would stay silent through exactly the
+    // window it was written for. Ordinary churn is 0-1 unresolved (a single resignation),
+    // so a floor of 3 separates the two without firing on routine vacancies.
+    if (missing.length >= 3 || (members.length && missing.length > members.length / 4))
+      annotate(
+        "Committee roster may be from a previous Congress",
+        `${c.id}: ${missing.length} of ${members.length} members are not in the current senator set. ` +
+          `Normal for a few weeks after a new Congress is seated, while congress-legislators ` +
+          `catches up on committee assignments.`
+      );
+  }
+
+  // Congress.gov typically has no addressInformation for a senator for some days after
+  // they are seated, and applyFallback cannot help — a new member has no prior record to
+  // borrow from. The modal then shows an empty tel: link and a copy button that copies
+  // nothing. Not fixable here (the data genuinely does not exist yet), but every other
+  // transition symptom raises an annotation, so this one should too.
+  const noContact = Object.values(senators).filter((s) => !s.phone || !s.address);
+  if (noContact.length)
+    annotate(
+      "Senators missing contact details",
+      `${noContact.length} of ${n} have no phone and/or DC address: ` +
+        `${noContact.map((s) => `${s.first} ${s.last} (${s.state})`).join(", ")}. ` +
+        `Usual for the first days after a senator is seated, while Congress.gov fills in office details.`
+    );
 
   const lastUpdated = new Date().toISOString().slice(0, 10);
   // Sort by bioguide before writing. JSON.stringify follows insertion order, which here
@@ -303,15 +475,48 @@ async function main() {
   );
   await writeFile(senPath, JSON.stringify(sorted, null, 2) + "\n");
   await writeFile(cmPath, JSON.stringify(committees, null, 2) + "\n");
-  await writeFile(join(dataDir, "meta.json"), JSON.stringify({ lastUpdated }, null, 2) + "\n");
-  console.log(`[fetch-congress] wrote ${n} senators, ${committees.length} committees (lastUpdated ${lastUpdated}).`);
+  // `congress` is written alongside the roster it was fetched with, and the UI reads it
+  // instead of computing a number in the browser. That matters most when a fetch freezes:
+  // the stamp stays pinned to the data on disk, where a clock-derived label would keep
+  // advancing and eventually print a Congress the roster does not belong to.
+  // See fetchCongressNumber() for why the number comes from the API, not the date.
+  await writeFile(
+    join(dataDir, "meta.json"),
+    JSON.stringify({ lastUpdated, congress }, null, 2) + "\n"
+  );
+  console.log(`[fetch-congress] wrote ${n} senators, ${committees.length} committees (Congress ${congress}, lastUpdated ${lastUpdated}).`);
 }
 
-main().catch((e) => {
-  // Exit non-zero so CI can distinguish "upstream unchanged" from "fetch broke" — the
-  // two look identical from the committed files alone. This does NOT break the build:
-  // deploy.yml marks this step continue-on-error and reads steps.fetch.outcome, so a
-  // failure surfaces as a warning and the build proceeds on committed JSON.
-  console.error("[fetch-congress] failed:", e.message);
-  process.exitCode = 1;
-});
+// Only run when executed directly (npm run fetch-data), so the helpers above can be
+// imported by tests without firing off a few hundred API requests as a side effect.
+//
+// Node realpath-resolves import.meta.url but NOT process.argv[1], so comparing them with
+// plain resolve() silently no-ops whenever the script is reached through a symlink — on
+// macOS that includes any path under /tmp. A no-op here is the worst possible failure:
+// the step exits 0, CI reads it as a successful fetch, and the staleness tripwire is
+// blind to it. realpathSync on argv[1] makes the two comparable; import.meta.main says it
+// outright on Node 24.2+ but is undefined before that, hence the fallback.
+const selfPath = fileURLToPath(import.meta.url);
+function invokedDirectly() {
+  // realpathSync throws if argv[1] is not a real path, which at import time would fail
+  // module load rather than degrade — so it is guarded. A basename comparison was tried
+  // here and removed: any entry file merely NAMED fetch-congress.mjs (a test fixture, a
+  // wrapper) would have run main() and its few hundred live API calls.
+  try {
+    return !!process.argv[1] && realpathSync(process.argv[1]) === selfPath;
+  } catch {
+    return false;
+  }
+}
+const isMain = import.meta.main ?? invokedDirectly();
+
+if (isMain) {
+  main().catch((e) => {
+    // Exit non-zero so CI can distinguish "upstream unchanged" from "fetch broke" — the
+    // two look identical from the committed files alone. This does NOT break the build:
+    // deploy.yml marks this step continue-on-error and reads steps.fetch.outcome, so a
+    // failure surfaces as a warning and the build proceeds on committed JSON.
+    console.error("[fetch-congress] failed:", e.message);
+    process.exitCode = 1;
+  });
+}

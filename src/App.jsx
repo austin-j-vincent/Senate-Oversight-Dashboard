@@ -1,3 +1,5 @@
+import meta from "./data/meta.json";
+import { congressLabel } from "./lib/format";
 import { useHashRoute, CHAMBER_LABELS, TAB_LABELS } from "./hooks/useHashRoute";
 import ChamberSwitch from "./components/ChamberSwitch";
 import TabBar from "./components/TabBar";
@@ -5,6 +7,9 @@ import UnderConstruction from "./components/UnderConstruction";
 import CommitteesPage from "./pages/CommitteesPage";
 import RosterPage from "./pages/RosterPage";
 import BillsPage from "./pages/BillsPage";
+
+// Static: meta.json is fixed at build time, so this is computed once at import.
+const CONGRESS_LABEL = congressLabel(meta.congress);
 
 export default function App() {
   const { chamber, tab, detail, query, committee, who, navigate } = useHashRoute();
@@ -49,7 +54,11 @@ export default function App() {
           gap: "12px",
         }}>
           <div>
-            <div style={{ fontSize: "9px", letterSpacing: "0.2em", color: "var(--text-eyebrow)", fontWeight: "700", textTransform: "uppercase", marginBottom: "2px" }}>119th Congress · 2025–2026</div>
+            {/* Reads meta.json, written by the data fetch — so it labels the roster actually
+                on screen rather than whatever Congress the calendar says it is today. */}
+            {CONGRESS_LABEL && (
+              <div style={{ fontSize: "9px", letterSpacing: "0.2em", color: "var(--text-eyebrow)", fontWeight: "700", textTransform: "uppercase", marginBottom: "2px" }}>{CONGRESS_LABEL}</div>
+            )}
             <h1 style={{
               fontFamily: "'Playfair Display', 'Times New Roman', serif",
               fontSize: "clamp(14px, 2.5vw, 18px)",
