@@ -173,7 +173,16 @@ async function fetchSenators(classMap, congress) {
   // members have served in both chambers. So `.some(chamber === "Senate")` would really be
   // asking "ever a senator", and a former senator now in the House would be counted as a
   // 101st senator (the guards below only catch the roster SHRINKING, never growing).
-  // A term still in progress has no endYear, which is what actually means "sitting today".
+  //
+  // The premise is that an in-progress term has no endYear. Verified against the live API
+  // on 2026-12-31, because this filter is load-bearing — if endYear were populated on a
+  // current Senate term, this would select nobody and the n < 90 guard would freeze the
+  // refresh: all 100 sitting senators have an open Senate term, and 0 carry an endYear on
+  // it. A dual-chamber member shows the pattern plainly (H001082):
+  //   [{chamber:"House of Representatives", startYear:2018, endYear:2026},
+  //    {chamber:"Senate",                   startYear:2026}]
+  // Past terms get closed with endYear; the current one is left open. Senate terms have a
+  // known scheduled end, but the API does not record it here.
   const senators = members.filter((m) =>
     (m.terms?.item || []).some((t) => t.chamber === "Senate" && !t.endYear)
   );
@@ -348,7 +357,13 @@ async function main() {
     const members = [...c.majority, ...c.minority];
     const missing = members.filter((b) => !known.has(b));
     for (const b of missing) console.warn(`[fetch-congress] ${c.id}: member ${b} not in senator set`);
-    if (members.length && missing.length > members.length / 4)
+    // Thresholds: 3+ missing OR more than a quarter of a small committee. A proportional
+    // gate alone does NOT fire in the case this is for — a turnover replaces roughly 10-13
+    // of 100 senators, so a 20-member committee still on the old roster has only 2-3
+    // unresolved members, i.e. 10-15%, and a 25% gate would stay silent through exactly the
+    // window it was written for. Ordinary churn is 0-1 unresolved (a single resignation),
+    // so a floor of 3 separates the two without firing on routine vacancies.
+    if (missing.length >= 3 || (members.length && missing.length > members.length / 4))
       annotate(
         "Committee roster may be from a previous Congress",
         `${c.id}: ${missing.length} of ${members.length} members are not in the current senator set. ` +
