@@ -255,21 +255,29 @@ async function fetchSenators(classMap, congress, prev) {
   if (failed.length) {
     for (const f of failed) console.warn(`[fetch-congress] detail fetch failed for ${f.id}: ${f.reason}`);
 
+    const recovered = failed.filter((f) => out[f.id]).length;
+
     // Tolerating failures individually is right; tolerating ALL of them is not. If every
     // detail request 503s, every record is served from prev, the output is byte-identical,
     // and the script exits 0 — so CI reads the fetch as successful, resets the
     // last-success marker, and data-health reports "healthy" forever while nothing is
-    // refreshing. That is the silent freeze this whole branch exists to prevent, so a
-    // systemic outage has to throw. One or two flaky requests still degrade quietly.
+    // refreshing. That is the silent freeze this whole branch exists to prevent.
+    //
+    // The guard counts records SERVED FROM PREV, not raw failures, and the difference
+    // matters at exactly the turnover this work targets: a newly seated senator can be in
+    // the member list before their detail record is published, and a dozen of those at
+    // once would breach a flat failure cap and abort the refresh on the very day it needs
+    // to run. A new member has no prev entry, so they do not count here — they are simply
+    // absent, which the roster floor below catches loudly and correctly. What this
+    // measures is the one shape that fails quietly: a roster mostly rebuilt from cache.
     const LIMIT = Math.max(1, Math.floor(senators.length / 10));
-    if (failed.length > LIMIT)
+    if (recovered > LIMIT)
       throw new Error(
-        `${failed.length} of ${senators.length} member detail requests failed (tolerating at most ${LIMIT}) ` +
-          `— treating as an upstream outage rather than committing a roster that is almost entirely stale. ` +
-          `First failure: ${failed[0].reason}`
+        `${recovered} of ${senators.length} senators were served from last-known-good after their detail ` +
+          `request failed (tolerating at most ${LIMIT}) — treating as an upstream outage rather than ` +
+          `committing a roster that is largely stale. First failure: ${failed[0].reason}`
       );
 
-    const recovered = failed.filter((f) => out[f.id]).length;
     annotate(
       "Member detail fetches failed",
       `${failed.length} of ${senators.length} member detail requests failed (${recovered} served from ` +
