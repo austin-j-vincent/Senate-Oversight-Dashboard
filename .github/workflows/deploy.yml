@@ -140,7 +140,11 @@ jobs:
             echo "No senator/committee changes."
             # Drop the restamp so the repo and the deployed bundle stay identical —
             # lastUpdated means "date the data changed", not "date we last checked".
-            git checkout -- src/data/meta.json
+            # Degraded like every other path here: this is the MOST taken branch (most runs
+            # have no data change), and a hard failure would fail build, which skips both
+            # deploy and data-health.
+            git checkout -- src/data/meta.json || \
+              echo "::warning title=Could not drop the meta.json restamp::lastUpdated may advance without a data change, which resets the staleness clock. Not fatal."
           else
             if [ "$rosters_changed" = "false" ]; then
               # Congress bumped but the rosters are byte-identical. Keep the bump, but put
@@ -342,7 +346,9 @@ jobs:
   #   failing < threshold           -> transient. A single 503 self-heals next run.
   #   failing >= threshold          -> genuinely broken. Nobody would otherwise notice,
   #                                    because the deploy itself stays green.
-  #   failing, no marker            -> unknown (first run, or cache evicted). Never alarms.
+  #   failing, no marker            -> the clock is SEEDED with today and reports 0, so a
+  #                                    first run or an evicted cache never alarms on its
+  #                                    own but does start counting from now.
   data-health:
     needs: build
     runs-on: ubuntu-latest

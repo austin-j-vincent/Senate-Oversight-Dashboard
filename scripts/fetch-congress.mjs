@@ -15,7 +15,7 @@
 import { writeFile, readFile, mkdir } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join, basename } from "node:path";
+import { dirname, join } from "node:path";
 import { load as yamlLoad } from "js-yaml";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -242,12 +242,33 @@ async function fetchSenators(classMap, congress, prev) {
       failed.push({ id, reason: res.reason?.message || String(res.reason) });
       // Keep the last-known-good record if we have one. Without it the member is simply
       // absent, which the roster guards then read as a shrinking Senate.
-      if (prev?.[id]) out[id] = { ...prev[id] };
+      //
+      // leadership is dropped rather than carried over, matching the rule applyFallback
+      // documents: null means "no current role" and must never be restored from stale
+      // data. Copying the whole record would keep showing "Majority Whip" for someone who
+      // stepped down on a run where their detail request happened to fail. Under-claiming
+      // a title for one cycle is the safe direction.
+      if (prev?.[id]) out[id] = { ...prev[id], leadership: null };
     });
   }
 
   if (failed.length) {
     for (const f of failed) console.warn(`[fetch-congress] detail fetch failed for ${f.id}: ${f.reason}`);
+
+    // Tolerating failures individually is right; tolerating ALL of them is not. If every
+    // detail request 503s, every record is served from prev, the output is byte-identical,
+    // and the script exits 0 — so CI reads the fetch as successful, resets the
+    // last-success marker, and data-health reports "healthy" forever while nothing is
+    // refreshing. That is the silent freeze this whole branch exists to prevent, so a
+    // systemic outage has to throw. One or two flaky requests still degrade quietly.
+    const LIMIT = Math.max(1, Math.floor(senators.length / 10));
+    if (failed.length > LIMIT)
+      throw new Error(
+        `${failed.length} of ${senators.length} member detail requests failed (tolerating at most ${LIMIT}) ` +
+          `— treating as an upstream outage rather than committing a roster that is almost entirely stale. ` +
+          `First failure: ${failed[0].reason}`
+      );
+
     const recovered = failed.filter((f) => out[f.id]).length;
     annotate(
       "Member detail fetches failed",
@@ -468,12 +489,18 @@ async function main() {
 // blind to it. realpathSync on argv[1] makes the two comparable; import.meta.main says it
 // outright on Node 24.2+ but is undefined before that, hence the fallback.
 const selfPath = fileURLToPath(import.meta.url);
-const entry = process.argv[1];
-const isMain =
-  import.meta.main ??
-  (entry
-    ? realpathSync(entry) === selfPath || basename(entry) === basename(selfPath)
-    : false);
+function invokedDirectly() {
+  // realpathSync throws if argv[1] is not a real path, which at import time would fail
+  // module load rather than degrade — so it is guarded. A basename comparison was tried
+  // here and removed: any entry file merely NAMED fetch-congress.mjs (a test fixture, a
+  // wrapper) would have run main() and its few hundred live API calls.
+  try {
+    return !!process.argv[1] && realpathSync(process.argv[1]) === selfPath;
+  } catch {
+    return false;
+  }
+}
+const isMain = import.meta.main ?? invokedDirectly();
 
 if (isMain) {
   main().catch((e) => {
