@@ -368,15 +368,6 @@ function guardRoster(senators, prev) {
         `If this drop is real (vacancies, not a truncated fetch), re-run with ALLOW_ROSTER_DROP=1 to accept it.`
     );
 
-  // Empty rosters mean the upstream YAML didn't have what we expected (a 200 with a
-  // changed schema still parses fine). Distinguish the two shapes of that:
-  //   - EVERY committee empty  -> the schema itself broke; abort, protect committed data.
-  //   - a few empty            -> more likely a renamed/retired code in COMMITTEES, which
-  //                               the pre-existing warn at fetchCommittees() anticipates.
-  //                               Aborting the whole run for that would silently freeze
-  //                               the senator refresh too, so keep last-known-good for
-  //                               just those committees — the same philosophy as
-  //                               applyFallback(), which committees otherwise lack.
   return n;
 }
 

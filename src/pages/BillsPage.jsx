@@ -71,17 +71,18 @@ const BillPanel = memo(function BillPanel({ bill }) {
       header={header}
       buttonStyle={{ fontFamily: "inherit", gap: "12px" }}
       chevronStyle={{ flexShrink: 0 }}
-    >
-      <div style={{
-        padding: "14px 20px",
-        background: "var(--surface-rows)",
-        color: "var(--text-faint)",
-        fontSize: "13px",
-        fontStyle: "italic",
-      }}>
-        Bill details coming soon.
-      </div>
-    </CollapsiblePanel>
+      body={() => (
+        <div style={{
+          padding: "14px 20px",
+          background: "var(--surface-rows)",
+          color: "var(--text-faint)",
+          fontSize: "13px",
+          fontStyle: "italic",
+        }}>
+          Bill details coming soon.
+        </div>
+      )}
+    />
   );
 });
 

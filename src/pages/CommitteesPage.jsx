@@ -98,24 +98,25 @@ const CommitteePanel = memo(function CommitteePanel({ committee, forceOpen, high
       onToggle={() => setOpen((o) => !o)}
       scrollMarginTop="72px"
       header={header}
-    >
-      <div>
-        <div style={{
-          padding: "6px 16px 4px",
-          borderBottom: "1px solid var(--border-gold-faint)",
-          display: "flex",
-          gap: "24px",
-        }}>
-          <span style={COLUMN_LABEL}>Senator</span>
-          <span style={COLUMN_LABEL}>Phone · DC Mailing Address</span>
+      body={() => (
+        <div>
+          <div style={{
+            padding: "6px 16px 4px",
+            borderBottom: "1px solid var(--border-gold-faint)",
+            display: "flex",
+            gap: "24px",
+          }}>
+            <span style={COLUMN_LABEL}>Senator</span>
+            <span style={COLUMN_LABEL}>Phone · DC Mailing Address</span>
+          </div>
+          <div style={{ background: "var(--surface-rows)" }}>
+            {committee.majority.map(b => <SenatorRow key={`maj-${b}`} bioguide={b} highlight={b === highlightBioguide} />)}
+            <div style={{ height: "1px", background: "var(--border-gold-faint)", margin: "2px 0" }} />
+            {committee.minority.map(b => <SenatorRow key={`min-${b}`} bioguide={b} highlight={b === highlightBioguide} />)}
+          </div>
         </div>
-        <div style={{ background: "var(--surface-rows)" }}>
-          {committee.majority.map(b => <SenatorRow key={`maj-${b}`} bioguide={b} highlight={b === highlightBioguide} />)}
-          <div style={{ height: "1px", background: "var(--border-gold-faint)", margin: "2px 0" }} />
-          {committee.minority.map(b => <SenatorRow key={`min-${b}`} bioguide={b} highlight={b === highlightBioguide} />)}
-        </div>
-      </div>
-    </CollapsiblePanel>
+      )}
+    />
   );
 });
 

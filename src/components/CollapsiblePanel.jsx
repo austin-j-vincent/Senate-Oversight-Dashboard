@@ -8,6 +8,12 @@
 // `buttonStyle` exists because the two callers' header buttons are not quite identical and
 // this refactor is meant to leave the DOM alone: the bills header sets fontFamily and a gap
 // that the committee header never had.
+//
+// The body is a function, not children, so a collapsed panel never builds it. As plain
+// children the caller constructs the elements regardless and this only skips painting them
+// — which for a committee panel means allocating a SenatorRow per member on every keystroke
+// while collapsed, about 425 elements across the page. That is more per-render work than
+// the inline `{open && (...)}` it replaced, in a change meant to reduce exactly that.
 
 const panelStyle = (open, scrollMarginTop) => ({
   marginBottom: "10px",
@@ -47,7 +53,7 @@ export default function CollapsiblePanel({
   open,
   onToggle,
   header,
-  children,
+  body,
   scrollMarginTop,
   buttonStyle,
   chevronStyle,
@@ -63,7 +69,7 @@ export default function CollapsiblePanel({
         {header}
         <span aria-hidden="true" style={{ ...CHEVRON(open), ...chevronStyle }}>▾</span>
       </button>
-      {open && children}
+      {open && body()}
     </div>
   );
 }
