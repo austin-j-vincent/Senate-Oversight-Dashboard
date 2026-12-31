@@ -4,7 +4,7 @@
 //
 // Sources:
 //   - Members (roster, party, state, phone, DC office address, photo, official website,
-//       leadership role): Congress.gov API  /member/congress/119  +  /member/{bioguideId}
+//       leadership role): Congress.gov API  /member?currentMember=true  +  /member/{bioguideId}
 //   - Committee rosters (majority/minority) — the Congress API has NO roster data,
 //       so this comes from theunitedstates/congress-legislators (bioguideId-keyed).
 //   - Senate class + next-election year: congress-legislators legislators-current.yaml
@@ -15,14 +15,13 @@
 import { writeFile, readFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { load as yamlLoad } from "js-yaml";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dataDir = join(root, "src", "data");
 const API = "https://api.congress.gov/v3";
 const KEY = process.env.CONGRESS_API_KEY;
-const CONGRESS = 119;
 const MEMBERSHIP_URL =
   "https://raw.githubusercontent.com/unitedstates/congress-legislators/main/committee-membership-current.yaml";
 const LEGISLATORS_URL =
@@ -61,6 +60,22 @@ const STATES = {
   "South Dakota": "SD", Tennessee: "TN", Texas: "TX", Utah: "UT", Vermont: "VT",
   Virginia: "VA", Washington: "WA", "West Virginia": "WV", Wisconsin: "WI", Wyoming: "WY",
 };
+
+// Which Congress is sitting on a given date. The Nth Congress convenes January 3 of year
+// 1789 + 2(N-1), so the inverse is N = (startYear - 1789) / 2 + 1, where startYear is the
+// odd year it opened. January 1-2 of an odd year still belongs to the OUTGOING Congress
+// (the new one is not sworn in until the 3rd), which is what the boundary check handles.
+//
+// Nothing here is hardcoded to a particular Congress on purpose: this script used to pin
+// /member/congress/119, which by construction could not return senators newly seated in
+// the 120th. The roster fetch is now congress-agnostic and this is only used to label the
+// data and to pick a leadership role.
+export function currentCongress(date = new Date()) {
+  const year = date.getUTCFullYear();
+  const beforeJan3 = date.getUTCMonth() === 0 && date.getUTCDate() < 3;
+  const startYear = year % 2 === 1 ? (beforeJan3 ? year - 2 : year) : year - 1;
+  return (startYear - 1789) / 2 + 1;
+}
 
 async function getJSON(url) {
   const r = await fetch(url);
@@ -116,19 +131,26 @@ async function fetchClassMap() {
   }
 }
 
-async function fetchSenators(classMap) {
+async function fetchSenators(classMap, congress) {
   const members = [];
   for (let offset = 0; ; offset += 250) {
+    // Deliberately NOT /member/congress/{n}: that endpoint cannot return a member who was
+    // not in congress {n}, so pinning it meant every senator newly seated in the next
+    // Congress went missing on January 3 and the roster guards below aborted the run.
+    // /member?currentMember=true means "whoever is serving right now" and needs no bump.
     const j = await getJSON(
-      `${API}/member/congress/${CONGRESS}?currentMember=true&limit=250&offset=${offset}&api_key=${KEY}&format=json`
+      `${API}/member?currentMember=true&limit=250&offset=${offset}&api_key=${KEY}&format=json`
     );
     members.push(...(j.members || []));
     if (!j.pagination?.next) break;
   }
-  // The list endpoint exposes each member's CURRENT term, so this selects sitting
-  // senators (a member can't currently serve in both chambers).
+  // terms.item is the member's FULL career history, not just the current term — 45 sitting
+  // members have served in both chambers. So `.some(chamber === "Senate")` would really be
+  // asking "ever a senator", and a former senator now in the House would be counted as a
+  // 101st senator (the guards below only catch the roster SHRINKING, never growing).
+  // A term still in progress has no endYear, which is what actually means "sitting today".
   const senators = members.filter((m) =>
-    (m.terms?.item || []).some((t) => t.chamber === "Senate")
+    (m.terms?.item || []).some((t) => t.chamber === "Senate" && !t.endYear)
   );
 
   const out = {};
@@ -150,7 +172,7 @@ async function fetchSenators(classMap) {
         if (nested > 0) imageUrl = imageUrl.slice(nested);
         // Current leadership title, if any (e.g. "Majority Leader"); null for most.
         const leadEntry = Array.isArray(m.leadership)
-          ? (m.leadership.find((l) => l.current) || m.leadership.find((l) => l.congress === CONGRESS))
+          ? (m.leadership.find((l) => l.current) || m.leadership.find((l) => l.congress === congress))
           : null;
         const cls = classMap[s.bioguideId] || {};
         return {
@@ -224,8 +246,9 @@ async function main() {
   const prev = existsSync(senPath) ? JSON.parse(await readFile(senPath, "utf8")) : null;
   const prevCommittees = existsSync(cmPath) ? JSON.parse(await readFile(cmPath, "utf8")) : null;
 
+  const congress = currentCongress();
   const classMap = await fetchClassMap();
-  const senators = applyFallback(await fetchSenators(classMap), prev);
+  const senators = applyFallback(await fetchSenators(classMap, congress), prev);
   const committees = await fetchCommittees();
 
   // Sanity guards. These all throw BEFORE any write, so committed data survives a bad
@@ -285,11 +308,29 @@ async function main() {
     }
   }
 
-  // Flag any committee member missing from the senator set (renders as nothing in the UI).
+  // Flag any committee member missing from the senator set (SenatorRow renders null for an
+  // unresolved bioguide, so the member silently vanishes from the panel rather than erroring).
+  //
+  // A FEW unresolved members is ordinary churn. A LOT means the upstream membership YAML is
+  // describing a different Senate than the roster does — which is exactly what happens for
+  // the first weeks of a new Congress, because congress-legislators only republishes
+  // committee-membership-current.yaml once committees re-organize. That window is populated
+  // but stale, so the empty-roster fallback above never notices it. Expect this to fire
+  // during January after a turnover and then go quiet on its own; it means "transition in
+  // progress", not a bug to chase.
   const known = new Set(Object.keys(senators));
-  for (const c of committees)
-    for (const b of [...c.majority, ...c.minority])
-      if (!known.has(b)) console.warn(`[fetch-congress] ${c.id}: member ${b} not in senator set`);
+  for (const c of committees) {
+    const members = [...c.majority, ...c.minority];
+    const missing = members.filter((b) => !known.has(b));
+    for (const b of missing) console.warn(`[fetch-congress] ${c.id}: member ${b} not in senator set`);
+    if (members.length && missing.length > members.length / 4)
+      annotate(
+        "Committee roster may be from a previous Congress",
+        `${c.id}: ${missing.length} of ${members.length} members are not in the current senator set. ` +
+          `Normal for a few weeks after a new Congress is seated, while congress-legislators ` +
+          `catches up on committee assignments.`
+      );
+  }
 
   const lastUpdated = new Date().toISOString().slice(0, 10);
   // Sort by bioguide before writing. JSON.stringify follows insertion order, which here
@@ -303,15 +344,26 @@ async function main() {
   );
   await writeFile(senPath, JSON.stringify(sorted, null, 2) + "\n");
   await writeFile(cmPath, JSON.stringify(committees, null, 2) + "\n");
-  await writeFile(join(dataDir, "meta.json"), JSON.stringify({ lastUpdated }, null, 2) + "\n");
-  console.log(`[fetch-congress] wrote ${n} senators, ${committees.length} committees (lastUpdated ${lastUpdated}).`);
+  // `congress` labels the DATA, not today's date. The UI reads it instead of computing the
+  // number in the browser: if a fetch ever freezes, a clock-derived label would confidently
+  // print "120th Congress" over a 119th-Congress roster. This way the header can only ever
+  // describe the roster actually on screen.
+  await writeFile(
+    join(dataDir, "meta.json"),
+    JSON.stringify({ lastUpdated, congress }, null, 2) + "\n"
+  );
+  console.log(`[fetch-congress] wrote ${n} senators, ${committees.length} committees (Congress ${congress}, lastUpdated ${lastUpdated}).`);
 }
 
-main().catch((e) => {
-  // Exit non-zero so CI can distinguish "upstream unchanged" from "fetch broke" — the
-  // two look identical from the committed files alone. This does NOT break the build:
-  // deploy.yml marks this step continue-on-error and reads steps.fetch.outcome, so a
-  // failure surfaces as a warning and the build proceeds on committed JSON.
-  console.error("[fetch-congress] failed:", e.message);
-  process.exitCode = 1;
-});
+// Only run when executed directly (npm run fetch-data), so the helpers above can be
+// imported by tests without firing off a few hundred API requests as a side effect.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e) => {
+    // Exit non-zero so CI can distinguish "upstream unchanged" from "fetch broke" — the
+    // two look identical from the committed files alone. This does NOT break the build:
+    // deploy.yml marks this step continue-on-error and reads steps.fetch.outcome, so a
+    // failure surfaces as a warning and the build proceeds on committed JSON.
+    console.error("[fetch-congress] failed:", e.message);
+    process.exitCode = 1;
+  });
+}
