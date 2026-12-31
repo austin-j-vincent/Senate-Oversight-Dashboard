@@ -32,10 +32,16 @@ env:
   # Push an empty commit if main has been idle this long, so a quiet stretch in
   # Congress can't let the 60-day inactivity timer run out.
   KEEPALIVE_MAX_AGE_DAYS: 30
+  # Turn the run red once the fetch is failing AND the data has been frozen this long.
+  # Both conditions together, never either alone — see the data-health job.
+  STALE_FAIL_AFTER_DAYS: 14
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      fetch_outcome: ${{ steps.fetch.outcome }}
+      data_age_days: ${{ steps.detect.outputs.data_age_days }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -77,6 +83,22 @@ jobs:
           set -euo pipefail
           git update-index -q --refresh || true
 
+          # Emit how stale the data is, read at the END of this step in every branch below
+          # (by which point meta.json always reflects what will actually be committed).
+          # The data-health job turns the run red on failing-fetch AND stale-data together.
+          # -1 means "could not tell", which the health job treats as not-stale rather than
+          # as an alarm. The date maths is done in node, not `date -u -d`: the -d flag is
+          # GNU-only, so a shell-based version silently returns -1 on macOS and this step
+          # could not be exercised outside CI. Every failure mode — missing file, absent
+          # field, unparseable value — lands on -1 instead of failing under set -e.
+          emit_age() {
+            local last age
+            last=$(node -p "require('./src/data/meta.json').lastUpdated || ''" 2>/dev/null || echo "")
+            age=$(node -p "const d=require('./src/data/meta.json').lastUpdated||'',t=Date.parse(d+'T00:00:00Z');Number.isFinite(t)?Math.floor((Date.now()-t)/86400000):-1" 2>/dev/null || echo -1)
+            echo "data_age_days=$age" >> "$GITHUB_OUTPUT"
+            echo "Data last changed ${last:-unknown} (${age}d ago)."
+          }
+
           # A failed fetch means whatever is on disk is untrustworthy — possibly a tree
           # half-written before the error. Refuse to commit it as last-known-good; the
           # build still proceeds on whatever is there, but nothing gets persisted.
@@ -84,6 +106,7 @@ jobs:
             echo "::warning title=Data fetch failed::fetch-data exited non-zero (API failure, missing key, or a sanity guard tripped). Building from committed data, not committing — check the Fetch step's log."
             echo "changed=false" >> "$GITHUB_OUTPUT"
             git checkout -- src/data/ || true
+            emit_age
             exit 0
           fi
 
@@ -91,7 +114,19 @@ jobs:
           # because that suspends set -e; a bare call returning 1 would kill the step.
           # The explicit HEAD matters: the bare form compares against the index, which
           # would silently report "no change" if anything staged files earlier.
-          if git diff --quiet HEAD -- src/data/senators.json src/data/committees.json; then
+          # A new Congress counts as a real change even if the rosters somehow match, and
+          # it must never be thrown away with the restamp below — meta.json's `congress`
+          # is what the header reads, so discarding it would leave the UI labelling a new
+          # Senate with the old Congress number. Grepping the diff for a +/- "congress"
+          # line catches a changed value and the field being added or removed alike.
+          congress_changed=false
+          if git diff HEAD -- src/data/meta.json | grep -qE '^[+-][[:space:]]*"congress"'; then
+            congress_changed=true
+            echo "meta.json: congress number changed."
+          fi
+
+          if git diff --quiet HEAD -- src/data/senators.json src/data/committees.json \
+             && [ "$congress_changed" = "false" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "No senator/committee changes."
             # Drop the restamp so the repo and the deployed bundle stay identical —
@@ -99,8 +134,9 @@ jobs:
             git checkout -- src/data/meta.json
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            git --no-pager diff --stat HEAD -- src/data/senators.json src/data/committees.json
+            git --no-pager diff --stat HEAD -- src/data/senators.json src/data/committees.json src/data/meta.json
           fi
+          emit_age
 
       - run: npm run build
       - uses: actions/configure-pages@v6
@@ -190,3 +226,52 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v5
+
+  # Turns the run red when the data has silently stopped refreshing. Deliberately a
+  # SEPARATE job rather than a final step in `build`: deploy has `needs: build`, so
+  # failing inside build would also stop republishing the last-known-good site. Running
+  # beside deploy means the badge goes red (and GitHub emails) while the site still ships.
+  #
+  # The alarm needs BOTH conditions, never either alone:
+  #   fetch failed + data fresh   -> transient blip; the next run self-heals. Warning only.
+  #   fetch OK + data old         -> Congress is just quiet. Normal; the longest observed
+  #                                  gap was 25 days. NOT an alarm, which is what makes a
+  #                                  14-day threshold safe here.
+  #   fetch failed + data old     -> genuinely frozen. This is the case nobody would
+  #                                  otherwise notice, because the deploy stays green.
+  data-health:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if the data has stopped refreshing
+        env:
+          FETCH_OUTCOME: ${{ needs.build.outputs.fetch_outcome }}
+          AGE_DAYS: ${{ needs.build.outputs.data_age_days }}
+          MAX_DAYS: ${{ env.STALE_FAIL_AFTER_DAYS }}
+        run: |
+          set -euo pipefail
+          age="${AGE_DAYS:--1}"
+          echo "fetch outcome: ${FETCH_OUTCOME:-unknown} | data age: ${age}d | threshold: ${MAX_DAYS}d"
+
+          if [ "$FETCH_OUTCOME" = "success" ]; then
+            echo "Fetch succeeded — data pipeline is healthy."
+            exit 0
+          fi
+
+          # -1 is "age unknown" (unreadable meta.json), which must not count as stale.
+          if [ "$age" -lt 0 ] || [ "$age" -lt "$MAX_DAYS" ]; then
+            echo "Fetch failed but data is only ${age}d old — treating as transient."
+            echo "Fetch failed; data ${age}d old (under the ${MAX_DAYS}d threshold)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "::error title=Congress data has stopped refreshing::The data fetch is failing and src/data has not changed in ${age} days (threshold ${MAX_DAYS}). The site is serving stale data. Check the Fetch step's log on this run — after a new Congress is seated this usually means the roster guards are rejecting the new membership."
+          {
+            echo "## Data pipeline is stale"
+            echo ""
+            echo "- Fetch outcome: \`${FETCH_OUTCOME:-unknown}\`"
+            echo "- Data last changed: **${age} days ago** (threshold ${MAX_DAYS})"
+            echo ""
+            echo "The deploy still published the last-known-good build, so the site is up but out of date."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
