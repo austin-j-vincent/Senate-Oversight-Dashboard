@@ -325,27 +325,11 @@ function applyFallback(fresh, prev) {
   return fresh;
 }
 
-async function main() {
-  if (!KEY) {
-    console.warn("[fetch-congress] CONGRESS_API_KEY not set — keeping existing committed data.");
-    process.exitCode = 1;
-    return;
-  }
-  await mkdir(dataDir, { recursive: true });
-  const senPath = join(dataDir, "senators.json");
-  const cmPath = join(dataDir, "committees.json");
-  const prev = existsSync(senPath) ? JSON.parse(await readFile(senPath, "utf8")) : null;
-  const prevCommittees = existsSync(cmPath) ? JSON.parse(await readFile(cmPath, "utf8")) : null;
-
-  const congress = await fetchCongressNumber();
-  const classMap = await fetchClassMap();
-  const senators = applyFallback(await fetchSenators(classMap, congress, prev), prev);
-  const committees = await fetchCommittees();
-
-  // Sanity guards. These all throw BEFORE any write, so committed data survives a bad
-  // fetch. That matters more than it used to: CI now commits this output back to main,
-  // so anything written here becomes the new last-known-good and there is no recovering
-  // the old values on the next run.
+// Guards on the roster itself. Every one throws BEFORE anything is written, so the
+// committed data survives a bad fetch. That matters more than it used to: CI commits this
+// output back to main, so whatever is written here becomes the new last-known-good and
+// there is no recovering the old values on the next run.
+function guardRoster(senators, prev) {
   const n = Object.keys(senators).length;
   if (n < 90) throw new Error(`only ${n} senators fetched — aborting to protect committed data`);
 
@@ -393,6 +377,18 @@ async function main() {
   //                               the senator refresh too, so keep last-known-good for
   //                               just those committees — the same philosophy as
   //                               applyFallback(), which committees otherwise lack.
+  return n;
+}
+
+// Committees have no applyFallback() of their own, so empty rosters are repaired here.
+// An empty roster means the upstream YAML didn't hold what we expected — a 200 with a
+// changed schema still parses fine. Two distinct shapes of that:
+//   - EVERY committee empty  -> the schema itself broke; abort and protect committed data.
+//   - a few empty            -> more likely a renamed/retired code in COMMITTEES, which the
+//                               warn in fetchCommittees() already anticipates. Aborting the
+//                               whole run for that would silently freeze the senator refresh
+//                               too, so keep last-known-good for just those committees.
+function repairCommittees(committees, prevCommittees) {
   const empty = committees.filter((c) => !c.majority.length && !c.minority.length);
   if (empty.length === committees.length)
     throw new Error(
@@ -419,6 +415,12 @@ async function main() {
     }
   }
 
+}
+
+// Symptoms that are NOT failures: each is expected for a few weeks after a new Congress is
+// seated and resolves itself. They raise CI annotations so the transition is visible rather
+// than silently producing a half-empty dashboard.
+function flagTransitionSymptoms(senators, committees, n) {
   // Flag any committee member missing from the senator set (SenatorRow renders null for an
   // unresolved bioguide, so the member silently vanishes from the panel rather than erroring).
   //
@@ -463,6 +465,9 @@ async function main() {
         `Usual for the first days after a senator is seated, while Congress.gov fills in office details.`
     );
 
+}
+
+async function writeData(senPath, cmPath, senators, committees, congress, n) {
   const lastUpdated = new Date().toISOString().slice(0, 10);
   // Sort by bioguide before writing. JSON.stringify follows insertion order, which here
   // is whatever order the API paginated members in — if that ever shifts, every run would
@@ -485,6 +490,29 @@ async function main() {
     JSON.stringify({ lastUpdated, congress }, null, 2) + "\n"
   );
   console.log(`[fetch-congress] wrote ${n} senators, ${committees.length} committees (Congress ${congress}, lastUpdated ${lastUpdated}).`);
+}
+
+async function main() {
+  if (!KEY) {
+    console.warn("[fetch-congress] CONGRESS_API_KEY not set — keeping existing committed data.");
+    process.exitCode = 1;
+    return;
+  }
+  await mkdir(dataDir, { recursive: true });
+  const senPath = join(dataDir, "senators.json");
+  const cmPath = join(dataDir, "committees.json");
+  const prev = existsSync(senPath) ? JSON.parse(await readFile(senPath, "utf8")) : null;
+  const prevCommittees = existsSync(cmPath) ? JSON.parse(await readFile(cmPath, "utf8")) : null;
+
+  const congress = await fetchCongressNumber();
+  const classMap = await fetchClassMap();
+  const senators = applyFallback(await fetchSenators(classMap, congress, prev), prev);
+  const committees = await fetchCommittees();
+
+  const n = guardRoster(senators, prev);
+  repairCommittees(committees, prevCommittees);
+  flagTransitionSymptoms(senators, committees, n);
+  await writeData(senPath, cmPath, senators, committees, congress, n);
 }
 
 // Only run when executed directly (npm run fetch-data), so the helpers above can be
