@@ -147,9 +147,17 @@ jobs:
               # lastUpdated back: letting it restamp here would reset the staleness clock
               # at precisely the turnover the data-health job exists to catch, deferring a
               # real alarm by a fortnight.
-              git show HEAD:src/data/meta.json > /tmp/head-meta.json
-              node -e 'const f=require("fs"),c=JSON.parse(f.readFileSync("src/data/meta.json","utf8")),o=JSON.parse(f.readFileSync("/tmp/head-meta.json","utf8"));if(o.lastUpdated)c.lastUpdated=o.lastUpdated;f.writeFileSync("src/data/meta.json",JSON.stringify(c,null,2)+"\n")'
-              echo "Congress-only change — kept lastUpdated at $(node -p "require('./src/data/meta.json').lastUpdated")."
+              # Degraded, not fatal: every other path in this step warns rather than
+              # exiting non-zero. A hard failure here would fail the build job, which
+              # skips deploy (so last-known-good is not republished) AND data-health
+              # (so no alarm fires) — the worst available outcome, in the one code path
+              # that only runs during a Congress turnover.
+              if git show HEAD:src/data/meta.json > /tmp/head-meta.json 2>/dev/null \
+                 && node -e 'const f=require("fs"),c=JSON.parse(f.readFileSync("src/data/meta.json","utf8")),o=JSON.parse(f.readFileSync("/tmp/head-meta.json","utf8"));if(o.lastUpdated)c.lastUpdated=o.lastUpdated;f.writeFileSync("src/data/meta.json",JSON.stringify(c,null,2)+"\n")' 2>/dev/null; then
+                echo "Congress-only change — kept lastUpdated at $(node -p "require('./src/data/meta.json').lastUpdated" 2>/dev/null || echo '?')."
+              else
+                echo "::warning title=Could not preserve lastUpdated::A congress-only change restamped lastUpdated, which resets the staleness clock. Not fatal; the data and the Congress number are still correct."
+              fi
             fi
             echo "changed=true" >> "$GITHUB_OUTPUT"
             git --no-pager diff --stat HEAD -- src/data/senators.json src/data/committees.json src/data/meta.json
@@ -196,33 +204,38 @@ jobs:
           if [ "$FETCH_OUTCOME" = "success" ]; then
             date -u +%F > .fetch-success
             echo "failing_days=0" >> "$GITHUB_OUTPUT"
+            echo "marker_written=true" >> "$GITHUB_OUTPUT"
             echo "Fetch succeeded — marker set to $(cat .fetch-success)."
           elif [ -s .fetch-success ]; then
             days=$(days_since .fetch-success)
             echo "failing_days=$days" >> "$GITHUB_OUTPUT"
             echo "Fetch failing; last success was $(cat .fetch-success) (${days}d ago)."
           else
-            # No marker: either this is the first run after the feature landed, or the
-            # cache was evicted (7 days without access). Reporting "unknown" here would
-            # disarm the alarm permanently for a fetch that is ALREADY failing when this
-            # merges — the exact silent freeze this job exists to catch, just wearing a
-            # different hat. Fall back to the data's own age, which is a conservative
-            # over-estimate of the failure (data can be old while the fetch is fine), and
-            # say which measure was used so a red run is never ambiguous.
-            days=$(node -e '
-              const fs = require("fs");
-              let iso = "";
-              try { iso = JSON.parse(fs.readFileSync("src/data/meta.json", "utf8")).lastUpdated || ""; } catch {}
-              const t = Date.parse(iso + "T00:00:00Z");
-              process.stdout.write(String(Number.isFinite(t) ? Math.floor((Date.now() - t) / 86400000) : -1));
-            ' 2>/dev/null || echo -1)
-            echo "failing_days=$days" >> "$GITHUB_OUTPUT"
-            echo "failing_days_source=data-age" >> "$GITHUB_OUTPUT"
-            echo "Fetch failing with no marker (first run or evicted cache) — falling back to data age: ${days}d."
+            # No marker: first run after this landed, or the cache was evicted (7 days
+            # without access). SEED it with today and report 0 rather than guessing.
+            #
+            # Two wrong answers were tried here first. Reporting "unknown" disarmed the
+            # alarm permanently for a fetch already failing at merge — the same silent
+            # freeze in different clothing. Substituting the DATA's age then reintroduced
+            # the false positive this job was redesigned to remove: data is legitimately
+            # old during a recess, so one transient 503 after an eviction would have sent
+            # an email reading "failing for 25 days" about a fetch that failed once.
+            #
+            # Seeding says the honest thing — we do not know how long it has been failing,
+            # so start the clock now. It costs at most one threshold's delay after an
+            # eviction, and unlike "unknown" it can never suppress the alarm forever.
+            date -u +%F > .fetch-success
+            echo "failing_days=0" >> "$GITHUB_OUTPUT"
+            echo "failing_days_source=seeded" >> "$GITHUB_OUTPUT"
+            echo "marker_written=true" >> "$GITHUB_OUTPUT"
+            echo "Fetch failing with no marker (first run or evicted cache) — seeded the clock at $(cat .fetch-success)."
           fi
 
+      # Saves whenever the marker was (re)written — on a success, and also on the seed a
+      # marker-less failing run writes. Gating this on success alone would discard the seed,
+      # so every subsequent run would seed again and the clock could never accumulate.
       - name: Save last-successful-fetch marker
-        if: steps.fetch.outcome == 'success'
+        if: steps.health.outputs.marker_written == 'true'
         uses: actions/cache/save@v4
         with:
           path: .fetch-success

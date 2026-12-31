@@ -15,7 +15,7 @@
 import { writeFile, readFile, mkdir } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, basename } from "node:path";
 import { load as yamlLoad } from "js-yaml";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -67,6 +67,9 @@ const STATES = {
 // 1789 + 2(N-1), so the inverse is N = (startYear - 1789) / 2 + 1, where startYear is the
 // odd year it opened. January 1-2 of an odd year still belongs to the OUTGOING Congress
 // (the new one is not sworn in until the 3rd), which is what the boundary check handles.
+// Day-granularity only: a Congress actually convenes at noon ET on the 3rd, so between
+// 00:00 and 17:00 UTC that day this returns the incoming number slightly early. Reachable
+// only when /congress/current is down, and the field it feeds is a cosmetic label.
 export function currentCongress(date = new Date()) {
   const year = date.getUTCFullYear();
   const beforeJan3 = date.getUTCMonth() === 0 && date.getUTCDate() < 3;
@@ -156,7 +159,7 @@ async function fetchClassMap() {
   }
 }
 
-async function fetchSenators(classMap, congress) {
+async function fetchSenators(classMap, congress, prev) {
   const members = [];
   for (let offset = 0; ; offset += 250) {
     // Deliberately NOT /member/congress/{n}: that endpoint cannot return a member who was
@@ -188,9 +191,17 @@ async function fetchSenators(classMap, congress) {
   );
 
   const out = {};
+  const failed = [];
   const POOL = 8;
   for (let i = 0; i < senators.length; i += POOL) {
-    const recs = await Promise.all(
+    // allSettled, not all: this is ~100 requests twice a week against an API flaky
+    // enough that the workflow already marks the whole step continue-on-error. With
+    // Promise.all a single 5xx — or one brand-new bioguide listed before its detail
+    // record is published, which is most likely at a turnover — rejects the batch and
+    // aborts the entire refresh, senators and committees alike, committing nothing.
+    // A rejected member falls back to its previous record so the roster degrades to one
+    // stale senator instead of freezing wholesale.
+    const settled = await Promise.allSettled(
       senators.slice(i, i + POOL).map(async (s) => {
         const m = (await getJSON(`${API}/member/${s.bioguideId}?api_key=${KEY}&format=json`)).member;
         const last = m.lastName || "";
@@ -225,7 +236,24 @@ async function fetchSenators(classMap, congress) {
         };
       })
     );
-    recs.forEach((r) => (out[r.bioguide] = r));
+    settled.forEach((res, j) => {
+      const id = senators[i + j].bioguideId;
+      if (res.status === "fulfilled") { out[res.value.bioguide] = res.value; return; }
+      failed.push({ id, reason: res.reason?.message || String(res.reason) });
+      // Keep the last-known-good record if we have one. Without it the member is simply
+      // absent, which the roster guards then read as a shrinking Senate.
+      if (prev?.[id]) out[id] = { ...prev[id] };
+    });
+  }
+
+  if (failed.length) {
+    for (const f of failed) console.warn(`[fetch-congress] detail fetch failed for ${f.id}: ${f.reason}`);
+    const recovered = failed.filter((f) => out[f.id]).length;
+    annotate(
+      "Member detail fetches failed",
+      `${failed.length} of ${senators.length} member detail requests failed (${recovered} served from ` +
+        `last-known-good, ${failed.length - recovered} dropped): ${failed.map((f) => f.id).join(", ")}.`
+    );
   }
   return out;
 }
@@ -282,7 +310,7 @@ async function main() {
 
   const congress = await fetchCongressNumber();
   const classMap = await fetchClassMap();
-  const senators = applyFallback(await fetchSenators(classMap, congress), prev);
+  const senators = applyFallback(await fetchSenators(classMap, congress, prev), prev);
   const committees = await fetchCommittees();
 
   // Sanity guards. These all throw BEFORE any write, so committed data survives a bad
@@ -291,6 +319,26 @@ async function main() {
   // the old values on the next run.
   const n = Object.keys(senators).length;
   if (n < 90) throw new Error(`only ${n} senators fetched — aborting to protect committed data`);
+
+  // The only direction that was unguarded. The Senate has exactly 100 seats, so more than
+  // 100 records is always wrong — and the open-term filter above can produce it: if the API
+  // briefly lists an outgoing and an incoming senator for the same seat during the swearing-in
+  // window, both have an open Senate term. Left unguarded that writes 101+, CI commits it as
+  // last-known-good, the fetch SUCCEEDS so the tripwire stays green, and the inflated count
+  // becomes prevN — so the next correct 100-senator run trips the shrink guard below and
+  // wedges the refresh until someone manually dispatches with ALLOW_ROSTER_DROP. Precisely
+  // the week this matters, so fail closed instead.
+  if (n > 100) {
+    const byState = {};
+    for (const s of Object.values(senators)) (byState[s.state] ||= []).push(`${s.first} ${s.last}`);
+    const doubled = Object.entries(byState).filter(([, v]) => v.length > 2);
+    throw new Error(
+      `${n} senators fetched but the Senate seats 100 — aborting to protect committed data. ` +
+        (doubled.length
+          ? `States with more than 2: ${doubled.map(([st, v]) => `${st} (${v.join(", ")})`).join("; ")}.`
+          : `No state has more than 2, so this is likely a duplicate or a stale open term.`)
+    );
+  }
 
   // A flat floor can't catch losing a handful of records to a truncated pagination
   // response, and applyFallback only restores empty FIELDS — it cannot resurrect a
@@ -372,6 +420,20 @@ async function main() {
       );
   }
 
+  // Congress.gov typically has no addressInformation for a senator for some days after
+  // they are seated, and applyFallback cannot help — a new member has no prior record to
+  // borrow from. The modal then shows an empty tel: link and a copy button that copies
+  // nothing. Not fixable here (the data genuinely does not exist yet), but every other
+  // transition symptom raises an annotation, so this one should too.
+  const noContact = Object.values(senators).filter((s) => !s.phone || !s.address);
+  if (noContact.length)
+    annotate(
+      "Senators missing contact details",
+      `${noContact.length} of ${n} have no phone and/or DC address: ` +
+        `${noContact.map((s) => `${s.first} ${s.last} (${s.state})`).join(", ")}. ` +
+        `Usual for the first days after a senator is seated, while Congress.gov fills in office details.`
+    );
+
   const lastUpdated = new Date().toISOString().slice(0, 10);
   // Sort by bioguide before writing. JSON.stringify follows insertion order, which here
   // is whatever order the API paginated members in — if that ever shifts, every run would
@@ -405,9 +467,13 @@ async function main() {
 // the step exits 0, CI reads it as a successful fetch, and the staleness tripwire is
 // blind to it. realpathSync on argv[1] makes the two comparable; import.meta.main says it
 // outright on Node 24.2+ but is undefined before that, hence the fallback.
+const selfPath = fileURLToPath(import.meta.url);
+const entry = process.argv[1];
 const isMain =
   import.meta.main ??
-  (process.argv[1] ? realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) : false);
+  (entry
+    ? realpathSync(entry) === selfPath || basename(entry) === basename(selfPath)
+    : false);
 
 if (isMain) {
   main().catch((e) => {
